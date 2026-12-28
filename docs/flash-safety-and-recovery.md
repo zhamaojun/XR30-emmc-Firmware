@@ -56,7 +56,7 @@ ls -lh /tmp/xr30-*
 
 ```bash
 set -euo pipefail
-ROUTER=192.168.6.1  # 仅举例，改为实际 IP
+ROUTER=192.168.88.1  # 仅举例，改为实际 IP
 mkdir -p "$HOME/rax3000z-backup"
 cd "$HOME/rax3000z-backup"
 ssh -T "root@$ROUTER" 'dd if=/dev/mmcblk0boot0 bs=1M 2>/dev/null' > boot0.bin
@@ -80,7 +80,7 @@ ls -lh boot0.bin boot1.bin emmc-userdata-full.img SHA256SUMS.txt
 
 ## 第 3 步：对自己编译的镜像做离线预检
 
-GitHub Actions 成功后，从 `bin/targets/mediatek/mt7981` 取得自编译 `*sysupgrade.bin`。下载 audit 文件和镜像到电脑（Windows 可用 WSL/Python 运行）：
+以下命令仅示范早期 RAX3000M 兼容目标。后续 21.02 满速版使用 `mediatek/mt7981` 的原生 XR30；[25.12.7](XR30_2512.md) 使用 `mediatek/filogic` 的原生 XR30，取 `offline-review` 工件。将已有的设备审计文本和对应镜像放在电脑上（Windows 可用 WSL/Python 运行）：
 
 ```bash
 python3 scripts/firmware_preflight.py \
@@ -89,7 +89,7 @@ python3 scripts/firmware_preflight.py \
   --target cmcc,rax3000m-emmc
 ```
 
-此检查读取 sysupgrade TAR 的 `kernel/root` 文件大小，与审计表里的 `kernel/rootfs` 分区容量比较；会保守留 1MiB 内核余量、8MiB rootfs 余量（经验安全阈值，不保证所有 overlay 机制都适用）；发现 `production` 活动槽、目标型号不一致或分区不足时直接 BLOCKED。它**不检查固件签名、U-Boot 可引导性或驱动**。如果使用原生目标，则先单独构建对应镜像，命令中使用 `--target cmcc,xr30-emmc`。
+原生目标使用 `--target cmcc,xr30-emmc`。预检按 fwtool、TAR、CONTROL、FIT 和 DTB 判断，不依赖文件名。要求设备板名匹配、从 `PARTLABEL=rootfs` 启动，且 p4/p5 为 32/2000 MiB；保留 1/8 MiB 余量。出现 `production`、`kernel2`、`rootfs2` 或槽位 1 时停止。它**不验证签名真实性、U-Boot 可引导性或驱动运行**。
 
 下一步在路由器**只做校验**（仍不刷入）：
 

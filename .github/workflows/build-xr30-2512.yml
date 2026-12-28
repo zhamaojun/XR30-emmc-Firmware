@@ -1,0 +1,106 @@
+name: XR30 eMMC - OpenWrt 25.12.7 (offline review)
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      lan_ip:
+        type: string
+        required: true
+      bundle_core:
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Build through this stage (each uses a fresh runner)'
+        type: choice
+        options: [baseline, performance, full]
+        default: baseline
+        required: true
+      lan_ip:
+        description: 'Private LAN host address (/24); unrelated to U-Boot'
+        type: string
+        default: '192.168.88.1'
+        required: true
+      bundle_core:
+        description: 'Include pinned arm64 Mihomo in performance/full only'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xr30-2512-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LAN_IP: ${{ inputs.lan_ip }}
+  BUNDLE_CORE: ${{ inputs.bundle_core }}
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  TZ: UTC
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PROFILE: baseline
+    steps: &build-steps
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check project before downloading sources
+        run: |
+          python3 scripts/dsh_project_doctor.py
+          python3 -m unittest discover -s tests -v
+      - name: Install prerequisites on the ephemeral runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang flex bison gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev libelf-dev \
+            python3-setuptools python3-pyelftools python3-dev rsync swig unzip zlib1g-dev \
+            file wget curl qemu-utils cmake ninja-build pkgconf zstd xz-utils squashfs-tools \
+            libfuse-dev libgmp-dev libmpc-dev libmpfr-dev patch perl bzip2 time ccache \
+            libarchive-tools libxml-parser-perl jq xsltproc
+          df -h .
+      - name: Build and inspect one clean XR30 archive
+        run: bash scripts/build_2512.sh
+      - name: Preserve build evidence even after a failed check
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: xr30-2512-${{ env.PROFILE }}-evidence-${{ github.run_attempt }}
+          path: work/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload only the inspected archive, not a public release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: xr30-2512-${{ env.PROFILE }}-offline-review-${{ github.run_attempt }}
+          path: work/review/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  performance:
+    needs: baseline
+    if: inputs.profile == 'performance' || inputs.profile == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PROFILE: performance
+    steps: *build-steps
+
+  full:
+    needs: performance
+    if: inputs.profile == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PROFILE: full
+    steps: *build-steps

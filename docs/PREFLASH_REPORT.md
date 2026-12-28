@@ -6,13 +6,15 @@
 
 ## 1. 设备身份比对
 
+> 第 1–3 节对应早期 `ab766cb` 三档产物，不适用于后续原生 XR30 满速版或 [25.12.7 新线](XR30_2512.md)。后两者目标是 `cmcc,xr30-emmc`。设备现状需另行核实。
+
 | 项目 | 物理设备（2026-11 只读审计） | 三档构建产物 | 判定 |
 | --- | --- | --- | --- |
 | board_name | `cmcc,rax3000m-emmc` | `profiles.json` / config.buildinfo 均为 `cmcc,rax3000m-emmc` | ✅ |
 | 机型字符串 | `CMCC RAX3000M eMMC version` | DTS `model` 一致（上游 `ab766cb` 核对） | ✅ |
 | 架构 | `aarch64_cortex-a53` | `aarch64_cortex-a53`（mediatek/mt7981） | ✅ |
 | 启动方式 | `root=PARTLABEL=rootfs rootwait` | eMMC DTS bootargs 一致 | ✅ |
-| 上游源码 | 当前固件 `r20571-ab766cbcb0` | 构建 pin `740103d655bcee6da7bc3b49b1cfdfdee4cd5bb6`（2026-09-11）；前次已验证的 `ab766cb`（2024-06-13）保留为回滚目标 | ⚠️ 源码已升级，见 §9 |
+| 上游源码 | 当时固件 `r20571-ab766cbcb0` | 早期三档 `ab766cb`；后续 21.02 满速版 `740103d655bcee6da7bc3b49b1cfdfdee4cd5bb6` | ⚠️ 见 §9 |
 | 版本号 | — | `r0-ab766cb`（三档一致） | ✅ |
 
 ## 2. 分区适配（GPT 与尺寸门禁）
@@ -20,7 +22,7 @@
 | 分区 | 容量 | 用途 | 产物占用 | 判定 |
 | --- | --- | --- | --- | --- |
 | p4 `kernel` | 32 MiB | 内核 | baseline 3,612,842 B / performance 3,614,110 B / full 3,614,398 B（≈3.4 MiB） | ✅ 余量 ≈28.5 MiB |
-| p5 `rootfs` | 2 GiB | 根文件系统 | baseline 57,720,832 B / performance 87,412,736 B / full 102,905,856 B（≈98 MiB） | ✅ 余量 ≈1.9 GiB |
+| p5 `rootfs` | 2000 MiB | 根文件系统 | baseline 57,720,832 B / performance 87,412,736 B / full 102,905,856 B（≈98 MiB） | ✅ 余量约 1902 MiB |
 | p1/p2/p3（env/factory/fip） | — | 启动与校准 | 产物**不触碰** | ✅ |
 | p6 ext4 ≈55.1 GiB | — | 数据（审计时未挂载） | 产物**不触碰**；Docker 数据目录建议上机后指向此处 | ✅ |
 
@@ -34,15 +36,14 @@
 | XR30 白灯 GPIO34 | ✅ 本仓库 `mt7981-cmcc-xr30-emmc.dtsi` 与 CI `patch_led.py` 均为 GPIO34 白灯；与上游内联版逐行比对，除绿/蓝→白灯外零差异 |
 | eMMC 频率 | ✅ 上游 eMMC DTS `max-frequency = <26000000>`（26 MHz）；CI 步骤 grep 不到即失败（fail-closed），三档均通过 |
 | EEPROM/校准 | ✅ 无 NX30 Pro EEPROM 覆盖；`factory` 分区校准数据不动 |
-| 内存/外设 | ✅ 512 MiB、mt7531 交换、HNAT、USB3 定义与上游一致 |
+| 内存/外设 | 早期 DTS 声明 512 MiB、mt7531 交换、HNAT、USB3；Linux 实测约 990 MiB，二者应区分 |
 | kmod ABI | ✅ 三档 manifest 全部 kmod 为内核 `5.4.255` 系（`kmod-gpio-button-hotplug 5.4.255-3`、`kmod-conninfra 5.4.255+bbf588-1` 为上游包发行号差异，非 ABI 漂移） |
 
 ## 4. 默认服务与端口（编译态证据 + 上机待确认项）
 
 | 服务 | 档位 | 编译态 | 上机后需只读确认（届时逐项核对，不擅自改） |
 | --- | --- | --- | --- |
-| 默认 LAN IP | 全部 | 构建输入 `lan_ip`（2026-11-13 起默认 **192.168.2.1**，fail-closed 写入 config_generate） | 刷机后浏览器访问 `http://192.168.2.1`（旧构建为上游默认 192.168.1.1） |
-| --- | --- | --- | --- |
+| 默认 LAN IP | 全部 | 定制构建的 `lan_ip` 默认 **192.168.88.1**，每次构建以产物 `lan-ip.txt` 为准 | 全新配置默认访问 `http://192.168.88.1`；保留旧网络配置时沿用原地址。已归档满速版默认 `192.168.2.1`。 |
 | LuCI (uhttpd) | 全部 | 内置 | 监听 80/443，仅 LAN |
 | dnsmasq-full 2.85-1 | 全部 | 内置 | 53 端口；与 SmartDNS 的上下游关系 |
 | SmartDNS 1.2023.42 | perf/full | 内置 | 默认端口（通常 5335/6053）不与 53 冲突 |
@@ -95,18 +96,18 @@
 
 ## 8. 未来如何安全地追新源码（独立维护流程）
 
-原作者仓库已停更、不再是本仓库的 remote；但真正的固件源码是 **hanwckf/immortalwrt-mt798x**（仍在维护）。想升级源码时按此流程，不要直接改 `source_ref` 默认值：
+本节仅适用于 21.02 回退线的 **hanwckf/immortalwrt-mt798x**。新版的源码和软件源锁定方式见 [25.12.7 验收说明](XR30_2512.md)。
 
 1. **选候选 commit**：在 hanwckf 仓库 `openwrt-21.02` 分支挑一个 commit，记录其 40 位 SHA。
 2. **本地静态预检**（无需 CI）：
-   - 确认 eMMC DTS 仍为 26MHz：`https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/<SHA>/target/linux/mediatek/files-5.4/arch/arm64/boot/dts/mediatek/mt7981-cmcc-rax3000m-emmc.dts` 中应有 `max-frequency = <26000000>;`
-   - 确认 `mt7981-cmcc-rax3000m.dtsi` 的 LED 布局仍是 `patch_led.py` 认识的两种之一（新重构布局或旧内联布局）；都不是就**停下来人工审查**，脚本会拒绝构建。
+   - 确认 `mt7981-cmcc-xr30-emmc.dts` 的 eMMC 时钟属性只有一处。当前 `scripts/patch_xr30_target.py` 要求输入 52 MHz，输出 26 MHz，遇到新布局先人工复核。
+   - 确认 `mt7981-cmcc-xr30.dtsi` 的 `led-running` 指向原生白灯 GPIO34，不调用旧的 `patch_led.py`。
 3. **先跑 baseline CI**：`Run workflow` → profile=`baseline`，`source_ref` 填候选 SHA。baseline 不过，绝不跑 performance/full。
-4. **审计产物**：设备标识、SHA256、kernel ≤32MiB、rootfs ≤2GiB、manifest 禁选包零泄漏（可复用本地审计脚本，参考 `docs/DSH_PROGRESS.md` 的审计记录）。
+4. **审计产物**：设备标识、SHA256、kernel ≤31 MiB、root ≤1992 MiB（p4/p5 各留 1/8 MiB）、manifest 禁选包零泄漏（参考 `docs/DSH_PROGRESS.md` 的审计记录）。
 5. **再跑 performance / full**，同样审计。
 6. **记录证据**：`docs/DSH_PROGRESS.md` 追加 source SHA、feeds SHAs、OpenClash SHA、镜像 SHA256、尺寸、CI 链接。
-7. **旧镜像保留为回滚目标**：已验证的 `ab766cb` 三档产物 SHA256 见 §1/§2，任何时候新构建出问题都不影响它们。
-8. feeds（luci/packages/…）与 OpenClash 跟随分支头，**追新即漂移**；如需锁定，把 `feeds-shas.txt` 里已验证的 SHA 写成 `src-git …;<sha>` 形式固定，并重新走一遍上面的流程验证。
+7. **保留旧镜像和哈希**：归档单独存放，区分早期兼容目标与原生目标，不覆盖已核对的文件。
+8. 21.02 的 feeds 与 OpenClash 仍可能跟随分支头；固定版本时按该版 `scripts/feeds` 的提交选择语法锁定，并逐个核对实际检出的 SHA，重新走完以上流程。
 
 ## 2026-11-16 游戏低延迟改造（实测驱动）
 
@@ -206,17 +207,17 @@ uci set turboacc.config.fastpath='disabled'; uci commit turboacc; /etc/init.d/tu
 | 关键包 | `xr30-network-tuning 3.0.0-1`、`sqm-scripts`、`luci-app-sqm`、`kmod-sched-cake`、`kmod-tcp-bbr`、`smartmontools 7.2-1` |
 | 缺席 | docker / dockerd / containerd / luci-app-dockerman / luci-lib-docker / irqbalance / tini / runc |
 
-## 9. 源码版本升级记录（2026-11-13）
+## 9. 21.02 早期三档与后续满速版的差别
 
 | 项 | 升级前 | 升级后 |
 | --- | --- | --- |
 | 源码 commit | `ab766cb`（2024-06-13） | `740103d`（2026-09-11） |
 | 差距 | — | 86 个提交 / 300 个文件 |
-| 目标设备 | `cmcc_rax3000m-emmc` | **不变** |
+| 目标设备 | `cmcc_rax3000m-emmc` | `cmcc_xr30-emmc` |
 | eMMC 频率 | 26 MHz | **不变（26 MHz）** |
-| board_name | `cmcc,rax3000m-emmc` | **不变** |
+| 镜像设备标识 | `cmcc,rax3000m-emmc` | `cmcc,xr30-emmc` |
 | 内核 | 5.4 | **不变（5.4）** |
 
-**为什么不用上游新增的原生 `cmcc_xr30-emmc` 目标**：该目标确实已内置白灯 GPIO34，但其 DTS 使用 `max-frequency = <52000000>`（52 MHz）且 `compatible = "cmcc,xr30-emmc"`。作者 README 明确警告 52 MHz 在体质较差的闪存上会出现 I/O 报错甚至无法启动；本机一直在 26 MHz 运行。采用它还会把 board_name 改成与设备实际报告值不同的名字。因此**只升级源码，不换目标**，白灯仍由 `patch_led.py` 处理。
+早期曾计划只升级源码。后续满速版已切换至原生白灯 GPIO34，`scripts/patch_xr30_target.py` 将 eMMC 上限从 52 MHz 降至 26 MHz。[构建 44766883186](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/44766883186) 对应 21.02 满速版，不是 25.12.7 新线。
 
-**回滚**：`ab766cb` 三档已验证产物（SHA256 见 §1、§2）仍在，可随时作为回滚目标重新构建或直接使用。回滚时把 workflow 的 `source_ref` 改回 `ab766cbcb0cc22a64e8bf816443bf3e1a56614bd` 即可。
+**保留历史版本**：早期源码没有原生目标，仅切换 `source_ref` 不会还原历史构建。复现时需配套历史项目提交和软件源，另核对当前板名、分区与引导格式。保留归档不表示可跨板名直接升级或回退。

@@ -1,6 +1,6 @@
 # RAX3000Z 增强版 XR30 eMMC — GitHub Actions 定制叠加包（实验性）
 
-> 本项目自 2026-11-13 起由仓库所有者**独立维护**，历史致谢 Star-Song/Actions-rax3000z-emmc（已停更）。**不是已经验证过刷机的固件**。构建基于 hanwckf 的 `openwrt-21.02`/Linux 5.4 分支（pin `ab766cb`）；21.02 官方已 EOL。此项目只构建，不刷路由器、不更改 EEPROM、不写 eMMC 分区。
+> 本项目自 2026-11-13 起由仓库所有者**独立维护**，历史致谢 Star-Song/Actions-rax3000z-emmc（已停更）。本页说明保留的 **21.02 回退线**（hanwckf `740103d`，Linux 5.4，21.02 官方已 EOL）。新开发线见 [OpenWrt 25.12.7](docs/XR30_2512.md)。构建和离线检查不操作设备，也不证明 U-Boot 可引导。
 
 ## 使用方式
 
@@ -16,21 +16,21 @@
 
 | Profile | 编入的功能 | 目标 |
 |---|---|---|
-| baseline | 原作者硬件驱动与 XR30 LED 补丁；MTK HNAT、MTK eQoS、MTK TurboACC、UPnP、磁盘与网页管理 | 优先确认硬件基础 |
-| performance | baseline + OpenClash 前端、SmartDNS、WireGuard、Docker | 测试网络与容器依赖 |
-| full | performance + AdGuardHome、Tailscale、iStore、SQM/CAKE（仅预装、不自动启用） | 尝试完整所需组件 |
+| baseline | 原生 XR30、26 MHz、MTK HNAT、MTK eQoS、MTK TurboACC、UPnP、磁盘与网页管理 | 优先确认硬件基础 |
+| performance | baseline + OpenClash 前端、SmartDNS、WireGuard、满速优化、可选 SQM/CAKE | 验证网络与整形依赖 |
+| full | performance + AdGuard Home、Tailscale 轻量界面、iStore、统计和唤醒工具 | 验证完整组件 |
 
-**设备树适配特别提醒：** 2026-11 的 hanwckf 上游已将 RAX3000M 设备树重构为 `mt7981-cmcc-rax3000m.dtsi` 引用 `mt7981-cmcc-rax3000m-xr30.dtsi`。新源码必须**只替换 LED GPIO 和别名**，而不能用 2024 旧文件覆盖整份新版硬件定义。本包 `scripts/patch_led.py` 会识别两种布局，未知布局直接拒绝构建。
+**设备树适配：** 21.02 满速线使用原生白灯 GPIO34 和 `scripts/patch_xr30_target.py`。`scripts/patch_led.py` 和旧 DTSI 仅作历史保留，不要用旧设备树覆盖新定义。
 
-**没有默认加入 MosDNS、NATMap、Full-cone NAT hack、BBR、SFE。** MosDNS 与 SmartDNS 在方案里二选一；NATMap 的 22.03+ 包不能直接假定适配 21.02；额外的 NAT 优化只在验证过源代码和内核后加入。
+**满速线不用 Docker 和 irqbalance。** 高两档保留 BBR（本机 TCP）和 HNAT（直连转发），不叠加第二套通用流量卸载。
 
 ## 为什么要分阶段
 
 - **iStore** 声明 21.02 需要 luci-compat，但商店的所有二进制包不保证与这套特殊内核/驱动兼容。
 - **Tailscale** 的旧 packages feed 可能依赖过时的 Go 工具链；须以实际编译日志为准。
 - **OpenClash** 官方包是管理前端，Mihomo 内核可能需首次运行后下载；不能认为在固件编译时已经完整内置内核。
-- **AdGuard Home** 只加入其服务端包（自带网页界面），不加入未经校验的第三方 LuCI 包。
-- **SQM** 仅预装；没有自动配置 CAKE，也没有在工作流中更改 MTK HNAT 运行状态。
+- **AdGuard Home** 21.02 full 搭配固定版本第三方 LuCI 页面，复用服务端包；25.12.7 使用单独的 LuCI feed。
+- **SQM** 高两档预配置 CAKE 但关闭，默认 HNAT 开启。不要同时启用两条路径。
 - **OpenClash / AGH / SmartDNS** 不做“启动即自动改 53 端口”的预置配置。首次开机请按下面端口规划手动设定。
 
 ## DNS 规划（不要同时抢占 53）
@@ -47,7 +47,7 @@
 
 ## 持续维护要求
 
-1. `source_ref` 默认跟随上游 `openwrt-21.02`，因此**不会复现完全相同的源码**。首次成功后必须将上游 commit、OpenClash commit 和 feeds commit 全部锁定，并保存 CI 构建日志。
+1. 21.02 的 `source_ref` 默认固定为 `740103d655bcee6da7bc3b49b1cfdfdee4cd5bb6`。保留每次构建的源码、OpenClash 和 feeds 提交号与 CI 日志。
 2. 当前 overlay 中 OpenClash、iStore feed 默认跟随上游活动分支，**并未锁版本**。该方案是持续集成模板而非可重复编译发布流水线。
 3. 一旦 `make defconfig` 无法选中任何必需包，立即中止，不允许静默生成缺少插件的“成功”固件。
 4. 不推荐以 21.02 长期公开暴露 WAN 管理页面；优先评估更高版本、安全补丁及硬件兼容性。
@@ -63,10 +63,10 @@
 
 ## 重要：已经刷自定义 U-Boot 的路由器不要直接刷本项目镜像
 
-2026-11 额外核实：hanwckf `openwrt-21.02` 当前上游已有**原生** `cmcc_xr30-emmc` 目标，LED GPIO34 已包含；但原生 DTS 默认 **52MHz**，与本工程旧 `cmcc_rax3000m-emmc` + LED 补丁、26MHz 目标不同。当前工作流仍沿用作者旧编译目标（`cmcc,rax3000m-emmc` 元数据）以减少未经验证的变化；**如果现有设备报告 `cmcc,xr30-emmc`，停止使用该旧目标镜像，不要强刷。**
+后续满速版与 25.12.7 开发版都选用 `cmcc_xr30-emmc` 原生目标，把原始上限从 52 MHz 降至 26 MHz。早期 `ab766cb` 镜像使用 `cmcc,rax3000m-emmc`，与原生 `cmcc,xr30-emmc` 的设备标识不同。**如果当前审计板名和镜像不一致，停止升级。**
 
 已添加 `docs/flash-safety-and-recovery.md`、`scripts/router_audit_readonly.sh` 和 `scripts/firmware_preflight.py`。这三个文件只做只读审计/离线预检，不会刷机。用户已刷自定义 U-Boot 但分区未知时，应先生成审计文件核对启动槽、分区容量与固件目标；否则不要执行 sysupgrade。
 
 ## 已获得实机审计：2026-11-13
 
-用户已确认运行 `ImmortalWrt 21.02-SNAPSHOT r20571-ab766cbcb0`，`board_name=cmcc,rax3000m-emmc`，GPT 有 p4 `kernel` 32MiB、p5 `rootfs` 2GiB、p6 ext4 数据区 55.1GiB。当前 p6 未挂载，现有 `/opt` 仍在 p5 overlay。**请以 `docs/verified-device-layout.md` 为准**；已提供针对本次已确认分区的 `scripts/backup_known_xr30_readonly.sh`（只读 eMMC，备份写 /tmp RAM）。
+当时运行 `ImmortalWrt 21.02-SNAPSHOT r20571-ab766cbcb0`，`board_name=cmcc,rax3000m-emmc`。GPT 的 p4 `kernel` 为 32 MiB，p5 `rootfs` 为 2000 MiB，p6 ext4 数据区约 55.1 GiB。当时 p6 未挂载，`/opt` 在 p5 overlay。详见[历史实机分区记录](docs/verified-device-layout.md)。

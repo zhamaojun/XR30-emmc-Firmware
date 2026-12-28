@@ -67,10 +67,8 @@ REMOVE = {
     # are already split (WiFi on CPU1, ethernet on CPU0).
     "irqbalance",
 }
-# Profiles deliberately install SQM, and the tuning package turns it on with
-# CAKE: the owner games over a wired LAN on a ~120/80 Mbit line, where low
-# jitter matters more than raw throughput. HNAT is already off by default
-# because it bypasses the qdisc and would defeat CAKE.
+# 21.02 full-speed defaults: HNAT on, SQM off. Installed SQM/CAKE remains
+# available as a separate shaping path, not alongside hardware offloading.
 PROFILE = {
     "baseline": COMMON,
     "performance": COMMON | PERFORMANCE,

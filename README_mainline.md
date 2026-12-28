@@ -21,7 +21,7 @@
 在 Actions 选择该工作流手动点击 Run workflow 执行编译，等待固件编译完成上传至 releases 发布即可下载
 
 ### 配置说明
-- 默认 LAN IP 已更改为 `192.168.6.1`，可在 `scripts/diy.sh` 处修改
+- 当前定制构建默认 LAN 管理 IP 为 `192.168.88.1`；主工作流可通过 `lan_ip` 输入覆盖，旧版工作流由 `scripts/diy.sh` 使用同一地址。
 
 - 需要取消集成或添加其他软件包可在 `configs/rax3000m-emmc.config` 处参考注释内容自行修改或添加配置
 

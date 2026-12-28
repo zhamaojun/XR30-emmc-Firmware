@@ -3,7 +3,7 @@
 
 This is NOT a flashing compatibility test. It only proves that each generated
 sysupgrade archive fits the verified GPT layout: p4 kernel 32 MiB and p5
-rootfs 2 GiB. Firmware metadata, U-Boot compatibility and the router itself
+rootfs 2000 MiB (1 and 8 MiB headroom respectively). Firmware metadata, U-Boot and the router
 must still be checked separately.
 """
 import hashlib
@@ -12,7 +12,9 @@ import sys
 import tarfile
 
 KERNEL_LIMIT = 32 * 1024 * 1024
-ROOT_LIMIT = 2 * 1024 * 1024 * 1024
+ROOT_LIMIT = 4_096_000 * 512  # GPT LBAs 82944..4178943 inclusive
+KERNEL_RESERVE = 1 * 1024 * 1024
+ROOT_RESERVE = 8 * 1024 * 1024
 
 
 def sha256(path):
@@ -50,10 +52,11 @@ def tar_sizes(image):
 
 def limit_errors(kernel, root):
     errors = []
-    if kernel > KERNEL_LIMIT:
-        errors.append(f"kernel {kernel:,} bytes exceeds p4 limit {KERNEL_LIMIT:,} bytes")
-    if root > ROOT_LIMIT:
-        errors.append(f"root {root:,} bytes exceeds p5 limit {ROOT_LIMIT:,} bytes")
+    for name, size, capacity, margin in [('kernel/p4', kernel, KERNEL_LIMIT, KERNEL_RESERVE),
+                                         ('root/p5', root, ROOT_LIMIT, ROOT_RESERVE)]:
+        if size <= 0 or size + margin > capacity:
+            errors.append(f"{name} {size:,} bytes outside 1..{capacity - margin:,} "
+                          f"(capacity {capacity:,}, reserve {margin:,})")
     return errors
 
 
@@ -68,8 +71,8 @@ def main():
     failures = []
     lines = [
         "Build artifacts only; NOT certified flashable on XR30 eMMC.",
-        f"Limits: kernel <= {KERNEL_LIMIT:,} bytes (p4 32 MiB), "
-        f"rootfs <= {ROOT_LIMIT:,} bytes (p5 2 GiB).",
+        f"Limits: kernel <= {KERNEL_LIMIT - KERNEL_RESERVE:,} bytes (p4 32 MiB minus 1), "
+        f"rootfs <= {ROOT_LIMIT - ROOT_RESERVE:,} bytes (p5 2000 MiB minus 8).",
     ]
     for path in images:
         digest = sha256(path)

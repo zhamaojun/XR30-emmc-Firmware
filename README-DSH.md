@@ -33,6 +33,7 @@
 
 ## 开发分支与 GitHub Actions
 
+- 新版 [OpenWrt 25.12.7](docs/XR30_2512.md) 使用独立工作流，默认只跑 `baseline`。下面的 PowerShell 构建入口只适用于 21.02。
 - 建议让 DSH 在 `feat/dsh-xr30-custom-firmware` 功能分支修改，而不是直接改 main。
 - 当 DSH 实际完成静态验证、已确认 repo 是自己的 Fork 时，用户允许其继续通过 GitHub Actions 跑 `baseline → performance → full`。本包提供 `scripts/run_ci_profile.ps1`，需 **GitHub CLI** `gh` 已登录，并在远端仓库能找到 `build-xr30-custom.yml`；部署 CI 前应先提交、推送**用户授权的功能分支**。
 - 若 Windows 本机缺 Python/Node/Git/gh、网络访问失败或 Actions 限制，请记录阻塞，不能声称已经编译成功。可用 GitHub 网页 Actions 启动。
@@ -41,11 +42,10 @@
 
 ## 已验证的设备与关键目标
 
-- `cmcc,rax3000m-emmc`; 512MiB RAM; root by `PARTLABEL=rootfs`.
-- GPT: p1 U-Boot env 512KiB, p2 factory 2MiB, p3 FIP 2MiB, p4 kernel 32MiB, p5 rootfs 2GiB, p6 ext4 55.1GiB.
+- 历史板名 `cmcc,rax3000m-emmc`；后续构建目标 `cmcc,xr30-emmc`，预检要求当前板名与镜像一致。启动根 `PARTLABEL=rootfs`。旧 DTB 512 MiB 是静态声明，机主 Linux 日志约 990 MiB，详见[分区记录](docs/verified-device-layout.md)。
+- GPT: p1 U-Boot env 512 KiB, p2 factory 2 MiB, p3 FIP 2 MiB, p4 kernel 32 MiB, p5 rootfs 2000 MiB, p6 ext4 ~55.1 GiB.
 - XR30 white LED GPIO 34; 26MHz eMMC; no NX30 Pro EEPROM; no partition changes.
-- Source pin candidate `ab766cbcb0cc22a64e8bf816443bf3e1a56614bd`; pinned source != pinned package feeds.
-- 3 profiles in workflow; `full` is higher compatibility risk because old OpenWrt 21.02 iptables + Linux 5.4.
+- 21.02 满速版源码 `740103d`，固定源码不等于锁定软件源。25.12.7 的 `10a032b` 和五个 feed 分别锁定，使用独立的 fw4 / APK 构建与检验。
 
 ## Agent 参考文档
 

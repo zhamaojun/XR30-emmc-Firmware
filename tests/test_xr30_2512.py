@@ -1,0 +1,403 @@
+"""Offline tests for the independent XR30 port. No source fetch or device required."""
+import contextlib
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import struct
+import sys
+import tarfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+from _tempdir_helper import test_tempdir as scratch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import firmware_preflight as preflight
+import inspect_2512 as gate
+import verify_images as sizes
+import xr30_2512 as x
+import xr30_image as image
+
+LAN = '192.168.88.1'
+
+
+def put(root, name, value):
+    file = root / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(value, encoding='utf-8', newline='\n')
+    return file
+
+
+def manifest(profile):
+    versions = {p: ('6.12.122-r1' if p.startswith('kmod-') else '1-r1') for p in x.PROFILES[profile]}
+    versions['kernel'] = '6.12.122~' + 'a' * 32 + '-r1'
+    pins = {'kmod-mt_wifi': '6.12.122.7.6.7.3-r1', 'kmod-conninfra': '6.12.122.20250408-r1',
+            'kmod-warp': '6.12.122.20250408-r1', 'luci-app-openclash': '0.48.002-r1',
+            'tailscale': '1.106.4-r1', 'adguardhome': '1.0.1-r2', 'luci-app-diskman': '1.0.0-r4',
+            'smartdns': '48.5-r1'}
+    return ''.join(f'{name} - {pins.get(name, version)}\n' for name, version in sorted(versions.items()))
+
+
+class PortChecks(unittest.TestCase):
+    def test_keep_build_stage_separate_from_openwrt_profile(self):
+        build = (ROOT / 'scripts/build_2512.sh').read_text(encoding='utf-8')
+        self.assertLess(build.index('unset PROFILE'), build.index('python3 scripts/xr30_2512.py prepare'))
+        self.assertNotIn('$PROFILE', build.split('unset PROFILE', 1)[1])
+        cfg = x.config('baseline', LAN)
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        x.check_config(cfg + identity, 'baseline', LAN, resolved=True)
+        for wrong in ('', identity.replace('DEVICE_cmcc_xr30-emmc', 'baseline'),
+                      identity.replace('aarch64_cortex-a53', 'aarch64_generic')):
+            with self.assertRaises(ValueError):
+                x.check_config(cfg + wrong, 'baseline', LAN, resolved=True)
+
+    def test_openclash_translator_is_ready_before_parallel_build(self):
+        anchor = 'include $(INCLUDE_DIR)/package.mk'
+        mk = anchor + '\n\tpo2lmo $(po) out.lmo\n'
+        patched = x.openclash_recipe(mk)
+        self.assertLess(patched.index('PKG_BUILD_DEPENDS:=luci-base/host'), patched.index(anchor))
+        for bad in (patched, mk + mk, anchor, mk.replace(anchor, '')):
+            with self.assertRaises(ValueError):
+                x.openclash_recipe(bad)
+
+    def test_staged_build_and_source_pins(self):
+        workflow = (ROOT / '.github/workflows/build-xr30-2512.yml').read_text(encoding='utf-8')
+        self.assertRegex(workflow, r'performance:\s+needs: baseline')
+        self.assertRegex(workflow, r'full:\s+needs: performance')
+        self.assertEqual(workflow.count('steps: *build-steps'), 2)
+        self.assertIn('default: baseline', workflow)
+        self.assertIn('default: false', workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        for action in re.findall(r'uses: (\S+)', workflow):
+            self.assertRegex(action, r'^actions/[\w-]+@[a-f0-9]{40}$')
+        self.assertEqual(x.SOURCE, ('shiyu1314/openwrt-source', '10a032bd64de5ace04cc28f8ad6300e4173352d0'))
+        self.assertEqual(set(x.FEEDS), {'packages', 'luci', 'routing', 'telephony', 'video'})
+        for sha in [*x.FEEDS.values(), *(repo[1] for repo in x.EXTRAS.values())]:
+            self.assertRegex(sha, r'^[0-9a-f]{40}$')
+        for sha in [*x.AUDITED.values(), *gate.HASHES.values(), *gate.FULL_HASHES.values(), x.CORE_SHA, x.CORE_ELF_SHA]:
+            self.assertRegex(sha, r'^[0-9a-f]{64}$')
+        self.assertIn('740103d655bcee6da7bc3b49b1cfdfdee4cd5bb6',
+                      (ROOT / '.github/workflows/build-xr30-custom.yml').read_text(encoding='utf-8'))
+
+    def test_feature_ref_dispatch_routes_only_the_exact_port_pin(self):
+        caller = (ROOT / '.github/workflows/build-xr30-custom.yml').read_text(encoding='utf-8')
+        callee = (ROOT / '.github/workflows/build-xr30-2512.yml').read_text(encoding='utf-8')
+        port, legacy = caller.split('  xr30_2512:\n', 1)[1].split('\n  build:\n', 1)
+        self.assertIn(f"if: inputs.source_ref == '{x.SOURCE[1]}'", port)
+        self.assertIn(f"if: inputs.source_ref != '{x.SOURCE[1]}'", legacy)
+        self.assertIn('uses: ./.github/workflows/build-xr30-2512.yml', port)
+        self.assertIn('bundle_core: false', port)
+        self.assertNotIn('secrets:', port)
+        interface = callee.split('  workflow_call:\n', 1)[1].split('  workflow_dispatch:\n', 1)[0]
+        for key in ('profile', 'lan_ip'):
+            self.assertIn(key + ': ${{ inputs.' + key + ' }}', port)
+            self.assertIn(key + ':\n        type: string\n        required: true', interface)
+        self.assertIn('bundle_core:\n        type: boolean\n        default: false', interface)
+        self.assertNotIn('source_ref', callee)
+
+    def test_clean_profile_configs(self):
+        self.assertTrue(x.BASE < x.PROFILES['performance'] < x.PROFILES['full'])
+        for profile in x.PROFILES:
+            cfg = x.config(profile, LAN)
+            x.check_config(cfg, profile, LAN)
+            self.assertIn('CONFIG_TARGET_PREINIT_BROADCAST="192.168.88.255"', cfg)
+            self.assertIn('CONFIG_PACKAGE_kmod-mediatek_hnat=y', cfg)
+            self.assertNotIn('CONFIG_PACKAGE_dockerd=y', cfg)
+            self.assertNotIn('CONFIG_PACKAGE_irqbalance=y', cfg)
+            self.assertNotIn('DEVICE_cmcc_rax3000m', cfg)
+            self.assertEqual('CONFIG_PACKAGE_luci-app-openclash=y' in cfg, profile != 'baseline')
+            self.assertEqual('CONFIG_PACKAGE_luci-app-tailscale-community=y' in cfg, profile == 'full')
+            self.assertEqual('CONFIG_PACKAGE_luci-app-adguardhome=y' in cfg, profile == 'full')
+        self.assertIn("option fastpath 'mediatek_hnat'", x.TURBO)
+        self.assertIn("option fullcone '0'", x.TURBO)
+        self.assertIn("option auto_mount '0'", x.FSTAB)
+
+    def test_lan_overrides_and_rejections(self):
+        for invalid in ('192.168.88.0', '192.168.88.255', '192.168.88.256', '127.0.0.1',
+                        '100.64.1.1', '8.8.8.8', '::1', '10.0.0.1/24', '10.0.0.1\nmore'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                x.config('full', invalid)
+        for lan in ('172.16.7.1', '10.0.34.1', LAN):
+            with scratch() as d:
+                opts = x.options(lan)
+                board = put(d, 'etc/board.d/99-lan-ip', 'json_select lan\njson_add_string ipaddr "' + lan +
+                            '"\njson_add_string netmask "255.255.255.0"\nboard_config_flush\n')
+                put(d, 'lib/preinit/00_preinit.conf', ''.join(
+                    f'pi_{k}={opts["TARGET_PREINIT_" + k.upper()]}\n' for k in ['ip', 'broadcast', 'netmask']))
+                gate.check_lan(d, lan)
+                board.write_text(board.read_text() + 'json_add_string ipaddr "192.168.1.1"\n')
+                with self.assertRaises(ValueError):
+                    gate.check_lan(d, lan)
+
+    def test_reject_defconfig_drift(self):
+        cfg = x.config('baseline', LAN)
+        for bad in [cfg + 'CONFIG_TARGET_MULTI_PROFILE=y\n', cfg + 'CONFIG_PACKAGE_irqbalance=y\n',
+                    cfg + 'CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_xr30-nand=y\n',
+                    cfg.replace('CONFIG_MTK_FIRST_IF_EEPROM_FLASH=y', ''), cfg.replace(LAN, '192.168.2.1'),
+                    cfg.replace('CONFIG_MTK_MT_WIFI=m', 'CONFIG_MTK_MT_WIFI=n'),
+                    cfg.replace('mt7981-fw-20261117', 'mt7981-fw-20250408'),
+                    cfg.replace('CONFIG_PACKAGE_wifi-dats=y', 'CONFIG_PACKAGE_wifi-dats=m')]:
+            with self.assertRaises(ValueError):
+                x.check_config(bad, 'baseline', LAN)
+
+    def test_calibration_config_cannot_revert_to_driver_defaults(self):
+        cfg = x.config('full', LAN)
+        for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT'):
+            opt_out = f'# CONFIG_{key} is not set'
+            for bad in [cfg.replace(opt_out, ''), cfg.replace(opt_out, f'CONFIG_{key}=y'), cfg + f'CONFIG_{key}=y\n']:
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                    x.check_config(bad, 'full', LAN)
+        for option in ('MTK_FIRST_IF_IPAILNA=y', 'MTK_RTMP_FLASH_SUPPORT=y', 'MTK_RT_FIRST_IF_RF_OFFSET=0xc0000'):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, option.split('=')[0]):
+                x.check_config(cfg.replace('CONFIG_' + option, ''), 'full', LAN)
+
+    def test_manifest_and_installed_db_are_independent_checks(self):
+        for profile in x.PROFILES:
+            versions = x.check_manifest(manifest(profile), profile)
+            dep = 'kernel=' + versions['kernel']
+            db = ''.join(f'C:abc\nP:{k}\nV:{v}\nA:aarch64_cortex-a53\n' +
+                         (f'D:{dep} kmod-other\n' if k.startswith('kmod-') else '') + '\n'
+                         for k, v in versions.items())
+            gate.check_apk(db, versions)
+            for bad in [db + 'P:extra\nV:1\n', db + db, db.replace('P:kernel', 'P:missing'),
+                        db.replace(dep, 'kernel=6.12.122~other-r1', 1), db.replace(dep, 'kernel', 1),
+                        db.replace(dep, '', 1), db.replace(dep, dep + ' kernel>=6.12.122', 1)]:
+                with self.assertRaises(ValueError):
+                    gate.check_apk(bad, versions)
+        full = manifest('full')
+        for bad in [full.replace('1.106.4', '1.32.3'), full.replace('smartmontools', 'missing'),
+                    full.replace('7.6.7.3', '7.6.7.2'), full + 'kmod-stray - 6.12.1220-r1\n',
+                    full + 'libustream-mbedtls20201210 - 1\n', full + 'automount - 1\n', full + full]:
+            with self.assertRaises(ValueError):
+                x.check_manifest(bad, 'full')
+        with self.assertRaises(ValueError):
+            x.check_manifest(full, 'baseline')
+
+    def test_build_index_must_match_kernel_abi_and_archive(self):
+        with scratch() as d:
+            file = put(d, 'test.bin', 'image')
+            digest = sizes.sha256(file)
+            entry = dict(type='sysupgrade', name=file.name, size=5, sha256=digest)
+            linux = dict(version='6.12.122', vermagic='a' * 32, release='1')
+            device = dict(images=[entry], supported_devices=[image.NATIVE])
+            index = dict(target='mediatek/filogic', arch_packages='aarch64_cortex-a53',
+                         version_number='25.12.7', linux_kernel=linux, profiles={gate.DEVICE_ID: device})
+            kernel = x.check_manifest(manifest('baseline'), 'baseline')['kernel']
+            gate.check_index(index, file, digest, kernel)
+            for target, change in [(linux, {'vermagic': 'b' * 32}), (linux, {'release': '2'}),
+                                   (entry, {'size': 6}), (entry, {'sha256': '0' * 64}),
+                                   (device, {'supported_devices': [image.LEGACY]})]:
+                with patch.dict(target, change), self.assertRaises(ValueError):
+                    gate.check_index(index, file, digest, kernel)
+
+    def test_initial_wifi_guards(self):
+        dat = 'Default\nRadioOn=1\nAuthMode=OPEN\nEncrypType=NONE\nWPAPSK1=12345678\nWscConfMode=0\n'
+        updated = x.radio_template(dat)
+        for key in ('RadioOn=0', 'AuthMode=WPA2PSK', 'EncrypType=AES', 'WPAPSK1=\n'):
+            self.assertIn(key, updated)
+        for bad in (updated, dat + dat, dat.replace('WscConfMode=0', 'WscConfMode=1')):
+            with self.assertRaises(ValueError):
+                x.radio_template(bad)
+        with scratch() as d:
+            with self.assertRaises(ValueError):
+                x.install_core(put(d, 'bad.gz', 'not an archive'), d)
+            self.assertFalse((d / 'files').exists())
+            with self.assertRaises(ValueError):
+                x.prepare(d / 'new', 'baseline', LAN, True)
+            self.assertFalse((d / 'new').exists())
+
+    def test_no_fallback_psk_in_mtk_schema(self):
+        original = {'ENC_2_DAT': {'psk2': ['WPA2PSK', 'AES']}, 'REINSTALL_CFGS': ['BssidNum'],
+                    'VIF_CFGS': {'AuthMode': 'OPEN', 'EncrypType': 'NONE'},
+                    'VIF_CFGS_IDX': {'WPAPSK': '12345678', 'SSID': ''}}
+        patched = x.radio_schema(json.dumps(original))
+        self.assertNotIn('12345678', patched)
+        schema = json.loads(patched)
+        self.assertEqual(schema['VIF_CFGS_IDX']['WPAPSK'], '')
+        self.assertEqual(schema['VIF_CFGS']['AuthMode'], 'WPA2PSK')
+        self.assertEqual(schema['REINSTALL_CFGS'], ['BssidNum', 'RadioOn'])
+        with self.assertRaises(ValueError):
+            x.radio_schema(patched)
+
+    def test_menus_require_view_acl_and_login(self):
+        with scratch() as d:
+            for pkg, (route, view) in gate.MENUS.items():
+                put(d, f'usr/share/luci/menu.d/{pkg}.json', json.dumps({route: {
+                    'action': {'type': 'view', 'path': view}, 'depends': {'acl': [pkg]}}}))
+                acl = {'read': {'ubus': {'tailscale': ['get_settings', 'get_status', 'get_subroutes'],
+                                         'service': ['list'], 'luci.diskman': ['status']}, 'uci': ['adguardhome']},
+                       'write': {'ubus': {'tailscale': ['do_login', 'do_logout', 'set_settings']},
+                                 'uci': ['adguardhome']}}
+                permissions = put(d, f'usr/share/rpcd/acl.d/{pkg}.json', json.dumps({pkg: acl}))
+                with self.assertRaises(ValueError):
+                    gate.check_menu(d, pkg)
+                put(d, f'www/luci-static/resources/view/{view}.js', '/* fixture */')
+                gate.check_menu(d, pkg)
+                for method in {'luci-app-tailscale-community': ['do_login', 'set_settings', 'get_status'],
+                               'luci-app-adguardhome': ['list', 'adguardhome'],
+                               'luci-app-diskman': ['luci.diskman']}[pkg]:
+                    permissions.write_text(json.dumps({pkg: acl}).replace(f'"{method}"', '"removed"'))
+                    with self.subTest(pkg=pkg, missing=method), self.assertRaises(ValueError):
+                        gate.check_menu(d, pkg)
+                permissions.write_text('{}')
+                with self.assertRaises(ValueError):
+                    gate.check_menu(d, pkg)
+
+    def test_service_and_storage_guards(self):
+        gate.check_off("\toption enabled '0'\n", 'enabled', 'SQM')
+        for bad in ('', 'option enabled 1', 'option enabled 0\noption enabled 1'):
+            with self.assertRaises(ValueError):
+                gate.check_off(bad, 'enabled', 'SQM')
+        with scratch() as d:
+            put(d, 'etc/uci-defaults/10-fstab', 'exit 0\n')
+            gate.check_init_scripts(d)
+            for value in ['mmcblk0p6', 'mkfs.ext4 ', 'fw_setenv ', 'parted ', 'dd of=/dev/']:
+                put(d, 'etc/hotplug.d/block/invalid', '# test marker: ' + value + '\n')
+                with self.assertRaises(ValueError):
+                    gate.check_init_scripts(d)
+
+
+def cells(*ints):
+    return struct.pack('>' + 'I' * len(ints), *ints)
+
+
+def fdt(nodes):
+    """Encode only synthetic trees; no actual firmware or external tools."""
+    strings = bytearray()
+    body = bytearray()
+
+    def padded(value):
+        return value + bytes(-len(value) % 4)
+
+    def node(name, items):
+        body.extend(cells(1) + padded(name.encode() + b'\0'))
+        for k, v in items.items():
+            if isinstance(v, dict):
+                node(k, v)
+            else:
+                if isinstance(v, str):
+                    v = v.encode() + b'\0'
+                body.extend(cells(3, len(v), len(strings)) + padded(v))
+                strings.extend(k.encode() + b'\0')
+        body.extend(cells(2))
+
+    node('', nodes)
+    body.extend(cells(9))
+    end = 56 + len(body)
+    return cells(0xd00dfeed, end + len(strings), 56, end, 40, 17, 16, 0, len(strings), len(body)) + bytes(16) + body + strings
+
+
+def board_tree(clock=26000000):
+    factory = {'partname': 'factory', 'nvmem-layout': {
+        'eeprom@0': {'reg': cells(0, 4096), 'phandle': cells(1)},
+        'macaddr@24': {'reg': cells(36, 6), 'phandle': cells(2)},
+        'macaddr@2a': {'reg': cells(42, 6), 'phandle': cells(3)}}}
+    return {'compatible': image.NATIVE, 'chosen': {'bootargs': 'root=PARTLABEL=rootfs rootwait'},
+            'aliases': {'led-running': '/white', 'led-boot': '/red'},
+            'white': {'gpios': cells(9, 34, 1)}, 'red': {'gpios': cells(9, 35, 1)},
+            'gpio-keys': {'button-reset': {'gpios': cells(9, 1, 1)}, 'button-mesh': {'gpios': cells(9, 0, 1)}},
+            'mmc': {'non-removable': b'', 'bus-width': cells(8), 'max-frequency': cells(clock),
+                    'card@0': {'block': {'partitions': {'block-partition-factory': factory}}}},
+            'wifi': {'nvmem-cells': cells(1), 'nvmem-cell-names': 'eeprom', 'status': 'okay'},
+            'mac@1': {'nvmem-cells': cells(2)}, 'mac@0': {'nvmem-cells': cells(3)}}
+
+
+def fake_archive(clock=26000000, bad_hash=False, extra=False):
+    def payload(kind, data):
+        return {'type': kind, 'arch': 'arm64', 'os': 'linux', 'data': data,
+                'hash-1': {'algo': 'sha256', 'value': bytes(32) if bad_hash else hashlib.sha256(data).digest()}}
+
+    kernel = fdt({'images': {'linux': payload('kernel', b'fixture'), 'board': payload('flat_dt', fdt(board_tree(clock)))},
+                  'configurations': {'default': 'normal', 'normal': {'kernel': 'linux', 'fdt': 'board'}}})
+    root = b'hsqs' + bytes(36) + struct.pack('<Q', 96) + bytes(48)
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w') as tar:
+        folder = 'sysupgrade-cmcc_xr30-emmc'
+        entry = tarfile.TarInfo(folder)
+        entry.type = tarfile.DIRTYPE
+        tar.addfile(entry)
+        parts = {'CONTROL': b'BOARD=cmcc_xr30-emmc\n', 'kernel': kernel, 'root': root}
+        if extra:
+            parts['unexpected'] = b'not allowed'
+        for key, data in parts.items():
+            entry = tarfile.TarInfo(folder + '/' + key)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+    meta = bytes(8) + json.dumps({'compat_version': '1.0', 'supported_devices': [image.NATIVE],
+        'version': {'board': 'cmcc_xr30-emmc', 'version': '25.12.7', 'dist': 'OpenWrt',
+                    'target': 'mediatek/filogic'}}).encode()
+    return append_block(stream.getvalue(), 1, meta)
+
+
+def append_block(buf, kind, data):
+    content = buf + data
+    return content + struct.pack('>4sIB3xI', b'FWx0', zlib.crc32(content) ^ 0xffffffff, kind, len(data) + 16)
+
+
+class ArchiveChecks(unittest.TestCase):
+    def test_exact_limits_and_headroom(self):
+        self.assertEqual((sizes.KERNEL_LIMIT, sizes.ROOT_LIMIT), (33554432, 2097152000))
+        self.assertEqual(sizes.limit_errors(32505856, 2088763392), [])
+        for args in ((1, 2097152001), (32505857, 1), (1, 2088763393), (0, 1), (1, 0)):
+            self.assertTrue(sizes.limit_errors(*args))
+
+    def test_fit_and_nested_metadata(self):
+        with scratch() as d:
+            file = d / 'arbitrary-name.bin'
+            file.write_bytes(append_block(fake_archive(), 0, b'opaque-signature'))
+            dst = d / 'root'
+            info = image.inspect_image(file, image.NATIVE, require_2512=True, root_out=dst)
+            self.assertEqual(info['clock_hz'], 26000000)
+            self.assertEqual(dst.stat().st_size, 96)
+            with self.assertRaises(FileExistsError):
+                image.inspect_image(file, image.NATIVE, root_out=dst)
+            with self.assertRaises(ValueError):
+                image.inspect_image(file, image.LEGACY)
+
+    def test_reject_tampering_wrong_clock_and_extra_data(self):
+        buf = fake_archive()
+        with scratch() as d:
+            file = d / 'fake.bin'
+            for data, msg in [(fake_archive(52000000), 'clock'), (fake_archive(bad_hash=True), 'mismatch'),
+                              (fake_archive(extra=True), 'tar member'), (buf[:-1], 'trailer'),
+                              (b'X' + buf[1:], 'CRC mismatch')]:
+                file.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, msg):
+                    image.inspect_image(file, image.NATIVE, require_2512=True)
+
+    def test_calibration_led_and_root_must_match(self):
+        for key, prop, value in [('wifi', 'eeprom-data', b'override'), ('white', 'gpios', cells(9, 35, 1)),
+                                 ('chosen', 'bootargs', 'root=PARTLABEL=production rootwait'),
+                                 ('mac@0', 'nvmem-cells', cells(2))]:
+            tree = board_tree()
+            tree[key][prop] = value
+            with self.assertRaises(ValueError):
+                image.check_board(image.fdt(fdt(tree)), image.NATIVE, filogic=True)
+
+    def test_preflight_preserves_board_boundary(self):
+        audit = ('XR30_BOARD|cmcc,xr30-emmc\nXR30_BOOTARGS|root=PARTLABEL=rootfs rootwait\n'
+                 'XR30_PART|kernel|mmcblk0p4|33554432\nXR30_PART|rootfs|mmcblk0p5|2097152000\n'
+                 'XR30_PART||mmcblk0p6|59187920896\nXR30_AUDIT_COMPLETE|YES\n')
+        with scratch() as d:
+            (d / 'sample').write_bytes(fake_archive())
+            argv = ['preflight', '--image', str(d / 'sample'), '--target', image.NATIVE, '--audit', str(d / 'audit')]
+            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
+                put(d, 'audit', audit)
+                self.assertEqual(preflight.main(), 0)
+                for bad in [audit.replace(image.NATIVE, image.LEGACY), audit.replace('mmcblk0p5', 'mmcblk0p7'),
+                            audit.replace('2097152000', '2147483648'), audit.replace('PARTLABEL=rootfs', 'wrong'),
+                            audit.replace('PART||', 'PART|production|'), audit.replace('PART||', 'PART|kernel|')]:
+                    put(d, 'audit', bad)
+                    self.assertEqual(preflight.main(), 2)
+                put(d, 'audit', audit.replace('COMPLETE|YES', 'COMPLETE|NO'))
+                with self.assertRaises(ValueError):
+                    preflight.main()
+
+
+if __name__ == '__main__':
+    unittest.main()

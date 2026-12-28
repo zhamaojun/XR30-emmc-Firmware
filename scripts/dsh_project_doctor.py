@@ -12,6 +12,9 @@ required = [
     'docs/DSH_HANDOFF.md', 'docs/DSH_TASKS.md', 'docs/DSH_START_PROMPT.md',
     'docs/verified-device-layout.md',
     '.github/workflows/build-xr30-custom.yml',
+    '.github/workflows/build-xr30-2512.yml', 'configs/xr30-2512-mtk.config',
+    'scripts/build_2512.sh', 'scripts/xr30_2512.py', 'scripts/xr30_image.py',
+    'scripts/inspect_2512.py', 'tests/test_xr30_2512.py', 'docs/XR30_2512.md',
     'scripts/configure.py', 'scripts/custom_prepare.sh', 'scripts/patch_led.py',
     'scripts/patch_xr30_target.py',
     'scripts/firmware_preflight.py', 'scripts/verify_images.py',
@@ -80,7 +83,18 @@ if workflow.exists():
     if re.search(r'(?m)^\s*run:\s*(?:ssh|sysupgrade|mtd\s+write)', y):
         errors.append('Suspicious flash-like workflow step')
 
-for name in ['scripts/configure.py', 'scripts/patch_led.py', 'scripts/patch_xr30_target.py',
+port = root / '.github/workflows/build-xr30-2512.yml'
+if port.is_file():
+    y = port.read_text(encoding='utf-8')
+    for expected in ['workflow_dispatch:', 'contents: read', 'needs: baseline', 'needs: performance',
+                     'bash scripts/build_2512.sh', "default: '192.168.88.1'", 'work/evidence/', 'work/review/']:
+        if expected not in y:
+            errors.append('25.12.7 workflow missing: ' + expected)
+    if re.search(r'(?m)^\s*(?:push|pull_request(?:_target)?|schedule):|contents: write|@(?:main|master)\b', y):
+        errors.append('25.12.7 must remain manual, read-only and pinned')
+
+for name in ['scripts/xr30_2512.py', 'scripts/xr30_image.py', 'scripts/inspect_2512.py',
+             'scripts/configure.py', 'scripts/patch_led.py', 'scripts/patch_xr30_target.py',
              'scripts/firmware_preflight.py', 'scripts/verify_images.py']:
     p=root/name
     if p.is_file():
@@ -91,7 +105,7 @@ for name in ['scripts/configure.py', 'scripts/patch_led.py', 'scripts/patch_xr30
 
 if errors:
     for line in errors: print('FAIL:', line)
-    print('Doctor: FAIL. Missing author source? Merge pack into own Fork before retrying.')
+    print('Doctor: FAIL. Resolve the reported project checks before building.')
     sys.exit(1)
-print('PASS: overlay and author files present; target/LED/workflow syntax checked statically.')
+print('PASS: 21.02 and 25.12.7 files, Python syntax, target/LED and workflow markers checked statically.')
 print('NOT checked: Linux dependency resolution, actual GitHub Actions build, images, router or flash.')

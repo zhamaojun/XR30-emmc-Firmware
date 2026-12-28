@@ -2,13 +2,16 @@
 """Offline READ-ONLY XR30 eMMC sysupgrade preflight. Never invokes flashing commands.
 
 Input 1: stdout captured by scripts/router_audit_readonly.sh on the actual router.
-Input 2: self-built sysupgrade.bin tar image. Binary metadata/fwtool and U-Boot
-compatibility MUST be checked separately: a PASS here is NOT flash approval.
+Input 2: self-built sysupgrade.bin tar image. Metadata and FIT are checked;
+neither U-Boot compatibility nor signature authenticity is established.
 """
 import argparse
 import pathlib
 import sys
 import tarfile
+
+from verify_images import KERNEL_LIMIT, ROOT_LIMIT
+from xr30_image import inspect_image
 
 TARGET_ALIASES = {
     'cmcc,rax3000m-emmc': 'rax3000m-emmc',
@@ -19,46 +22,31 @@ TARGET_ALIASES = {
 def load_audit(path):
     lines = path.read_text(errors='replace').splitlines()
     fields = [x.split('|') for x in lines if x.startswith('XR30_')]
-    if not any(x[:2] == ['XR30_AUDIT_COMPLETE', 'YES'] for x in fields):
+    if fields.count(['XR30_AUDIT_COMPLETE', 'YES']) != 1 or fields[-1] != ['XR30_AUDIT_COMPLETE', 'YES']:
         raise ValueError('Audit incomplete or invalid')
-    board = next((x[1] for x in fields if x[0] == 'XR30_BOARD' and len(x) >= 2), None)
+    boards = [x[1] for x in fields if x[0] == 'XR30_BOARD' and len(x) >= 2]
+    if len(boards) != 1:
+        raise ValueError('Expected one board in the audit')
+    board = boards[0]
     parts = {}
     duplicates = set()
     for x in fields:
-        if x[0] != 'XR30_PART' or len(x) < 4 or not x[1]:
+        if x[0] != 'XR30_PART':
             continue
-        try:
-            size = int(x[3])
-        except ValueError:
+        if len(x) != 4 or not x[2] or not x[3].isdecimal():
+            raise ValueError('Invalid partition field in audit')
+        if not x[1]:  # p6 data partition is normally unlabeled
             continue
+        size = int(x[3])
         if x[1] in parts:
             duplicates.add(x[1])
         parts[x[1]] = (x[2], size)
     env = {x[1]: x[2] for x in fields if x[0] == 'XR30_BOOTENV' and len(x) >= 3}
-    bootargs = next((x[1] for x in fields if x[0] == 'XR30_BOOTARGS' and len(x) >= 2), '')
+    args = [x[1] for x in fields if x[0] == 'XR30_BOOTARGS' and len(x) == 2]
+    if len(args) != 1:
+        raise ValueError('Expected one kernel command line in the audit')
+    bootargs = args[0]
     return board, parts, env, bootargs, duplicates
-
-
-def inspect_tar(image):
-    if not image.is_file():
-        raise ValueError(f'Firmware does not exist: {image}')
-    if image.stat().st_size < 4096:
-        raise ValueError('Firmware suspiciously small')
-    try:
-        with tarfile.open(image, mode='r:') as tar:
-            files = [m for m in tar.getmembers() if m.isfile()]
-    except (tarfile.TarError, OSError) as exc:
-        raise ValueError(f'Not a supported sysupgrade TAR image: {exc}') from exc
-    picked = {}
-    for wanted in ('kernel', 'root'):
-        candidates = [m for m in files if m.name.startswith('sysupgrade-') and m.name.endswith('/' + wanted)]
-        if len(candidates) != 1:
-            raise ValueError(f'Expected one sysupgrade-*/{wanted} entry, found {len(candidates)}')
-        picked[wanted] = (candidates[0].name, candidates[0].size)
-    dirs = {x.split('/')[0] for x, _ in picked.values()}
-    if len(dirs) != 1:
-        raise ValueError('Kernel and rootfs belong to different sysupgrade directories')
-    return picked
 
 
 def main():
@@ -71,37 +59,30 @@ def main():
     errors = []
     warnings = []
     board, parts, env, bootargs, duplicates = load_audit(args.audit)
-    entries = inspect_tar(args.image)
+    entries = inspect_image(args.image, args.target)
+    print('Verified image metadata:', entries['version'])
     print('Actual board:', board)
     print('Build target:', args.target)
     if board != args.target:
         errors.append('Running device board_name differs from build target: do NOT force-flash')
     if duplicates & {'kernel', 'rootfs'}:
         errors.append('Duplicate kernel/rootfs partition names; cannot select a unique destination')
-    if TARGET_ALIASES[args.target] not in args.image.name:
-        errors.append('Image filename does not identify the declared eMMC target; verify build selection')
-    for image_part, partition, reserve_mb in [('kernel', 'kernel', 1), ('root', 'rootfs', 8)]:
-        name, need = entries[image_part]
-        print(f'Image {name}: {need:,} bytes')
+    for image_part, partition, expected in [('kernel', 'kernel', ('mmcblk0p4', KERNEL_LIMIT)),
+                                            ('root', 'rootfs', ('mmcblk0p5', ROOT_LIMIT))]:
+        print(f'Image {image_part}: {entries[image_part]:,} bytes')
         if partition not in parts:
             errors.append(f'Missing GPT PARTLABEL={partition}')
             continue
         dev, capacity = parts[partition]
         print(f'GPT {partition} (/dev/{dev}): {capacity:,} bytes')
-        if capacity <= 0 or need + (reserve_mb * 1024 * 1024) > capacity:
-            errors.append(f'{image_part} has insufficient capacity incl. conservative {reserve_mb}MiB reserve')
-    if 'production' in parts:
-        slot = env.get('dual_boot.current_slot')
-        if slot == '1':
-            errors.append('dual_boot.current_slot=1: FIT production slot may be active; legacy sysupgrade may update inactive kernel/rootfs')
-        elif slot != '0':
-            errors.append('Production partition exists; boot slot unknown (cannot prove legacy kernel/rootfs is active)')
-    if 'PARTLABEL=production' in bootargs or 'root=/dev/mmcblk0p66' in bootargs:
-        errors.append('Running root may use production/FIT layout rather than legacy rootfs')
-    if not bootargs:
-        warnings.append('Missing kernel bootargs; inspect actual boot path manually')
+        if (dev, capacity) != expected:
+            errors.append(f'{partition} differs from the verified XR30 partition or capacity')
+    if {'production', 'kernel2', 'rootfs2'} & parts.keys() or env.get('dual_boot.current_slot') == '1':
+        errors.append('Alternate slot detected; this is not the verified single kernel/rootfs layout')
+    if [arg for arg in bootargs.split() if arg.startswith('root=')] != ['root=PARTLABEL=rootfs']:
+        errors.append('Running root must be unambiguously identified as PARTLABEL=rootfs')
     warnings += [
-        'This check does NOT parse fwtool metadata or U-Boot boot scripts; run sysupgrade -T and review metadata on actual firmware.',
+        'Checksums do not authenticate signatures or establish U-Boot compatibility.',
         'No GPT/BL2/FIP/factory writing or backup occurs here.',
         'Actual upgrade may change overlay/config; back up to an external computer first.',
     ]
@@ -116,6 +97,6 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, tarfile.TarError) as exc:
         print('PREFLIGHT ERROR:', exc, file=sys.stderr)
         sys.exit(2)

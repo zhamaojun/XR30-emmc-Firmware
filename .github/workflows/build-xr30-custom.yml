@@ -13,7 +13,7 @@ on:
           - full
         default: baseline
       source_ref:
-        description: 'hanwckf openwrt-21.02 audited commit SHA (branch names drift)'
+        description: '21.02 commit SHA; use 10a032bd64de5ace04cc28f8ad6300e4173352d0 for the separate OpenWrt 25.12.7 workflow'
         type: string
         required: true
         default: '740103d655bcee6da7bc3b49b1cfdfdee4cd5bb6'
@@ -21,7 +21,7 @@ on:
         description: 'Default LAN IP (patched into config_generate at build time)'
         type: string
         required: true
-        default: '192.168.2.1'
+        default: '192.168.88.1'
 
 permissions:
   contents: read
@@ -31,7 +31,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Dispatch the reviewed port on a feature ref before its own workflow is registered on main.
+  xr30_2512:
+    if: inputs.source_ref == '10a032bd64de5ace04cc28f8ad6300e4173352d0'
+    uses: ./.github/workflows/build-xr30-2512.yml
+    with:
+      profile: ${{ inputs.profile }}
+      lan_ip: ${{ inputs.lan_ip }}
+      bundle_core: false
+
   build:
+    if: inputs.source_ref != '10a032bd64de5ace04cc28f8ad6300e4173352d0'
     name: Compile ${{ inputs.profile }}
     runs-on: ubuntu-22.04
     timeout-minutes: 360

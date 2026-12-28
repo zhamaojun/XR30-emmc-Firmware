@@ -1,6 +1,8 @@
 **闭源驱动** | [开源驱动](README_mainline.md)
 
-> **2026-11-13 起本仓库由所有者独立维护**，不再同步上游（原 Star-Song 项目已停更）。经过审计的自定义构建请走 `XR30 eMMC - Custom ImmortalWrt (unverified)` 工作流与 `docs/PREFLASH_REPORT.md`；下方为原项目历史说明。
+> **XR30 eMMC 独立维护版**：新版见 [OpenWrt 25.12.7 开发与验收](docs/XR30_2512.md)（方案 A，待实际构建）；保留 [ImmortalWrt 21.02 工作流](.github/workflows/build-xr30-custom.yml)及[历史报告](docs/PREFLASH_REPORT.md)。两条定制线均使用原机校准、26 MHz，不采用下方原项目的 EEPROM、改盘或发布步骤。
+>
+> **XR30 定制版管理地址：** 三档新构建默认使用 `http://192.168.88.1`，可在构建时填写 `lan_ip` 覆盖。保留旧网络配置时仍使用原地址。此设置与 U-Boot 管理地址无关。
 
 # Actions-rax3000z-emmc
 使用 GitHub Actions 在线编译定制 CMCC RAX3000Z eMMC version （RAX3000Z增强版-XR30）的 immortalwrt-mt798x 固件
@@ -16,7 +18,7 @@
 在 Actions 选择该工作流手动点击 Run workflow 执行编译，等待固件编译完成上传至 releases 发布即可下载
 
 ### 配置说明
-- 默认 LAN IP 已更改为 `192.168.6.1`，可在 `scripts/diy.sh` 处修改
+- 当前定制构建默认 LAN 管理 IP 为 `192.168.88.1`；主工作流可通过 `lan_ip` 输入覆盖，旧版工作流由 `scripts/diy.sh` 使用同一地址。
 
 - 需要取消集成或添加其他软件包可在 `configs/rax3000z-emmc.config` 处参考注释内容自行修改或添加配置选项
 - 默认修改dtsi文件，以适配rax3000z增强版（xr30-emmc）白色投影LED，投影led才是灵魂！

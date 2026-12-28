@@ -256,5 +256,21 @@ class OverlayUnitTests(unittest.TestCase):
         self.assertIn('luci-app-adguardhome menu became JS-view', y)
         self.assertIn('kenzok8-source-sha.txt', y)
 
+    def test_requested_lan_ip_is_consistent_across_build_paths(self):
+        """The next firmware generation uses 192.168.88.1 for LAN management.
+
+        U-Boot's separate web interface remains documented as 192.168.1.1;
+        only firmware LAN defaults and the legacy build helper are checked here.
+        """
+        workflow = (ROOT / '.github/workflows/build-xr30-custom.yml').read_text()
+        diy = (ROOT / 'scripts/diy.sh').read_text()
+        config = (ROOT / 'configs/rax3000z-emmc.config').read_text()
+        self.assertIn("default: '192.168.88.1'", workflow)
+        self.assertIn('s/192.168.1.1/192.168.88.1/g', diy)
+        self.assertIn('CONFIG_TARGET_PREINIT_IP="192.168.88.1"', config)
+        self.assertIn('CONFIG_TARGET_PREINIT_BROADCAST="192.168.88.255"', config)
+        for text in (workflow, diy, config):
+            self.assertNotIn('192.168.6.1', text)
+
 if __name__ == '__main__':
     unittest.main()

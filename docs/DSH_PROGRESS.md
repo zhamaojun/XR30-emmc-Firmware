@@ -124,3 +124,23 @@ Agent: DSH (baseline CI verified 2026-11-13)
 - Build `44766883186` (full, `lan_ip=192.168.2.1`, `source_ref=740103d…`) succeeded on `83598a38101a3f689196e8e34ee0a42c0ff57420`. Artifact `xr30-full-12`, 122,573,489 B, 221 entries.
 - Verified artifact: image 61,195,043 B, SHA256 `f4beae1c7af731d4256300ba951ece95dd97994afbb00ab5f0b29b8cc8ea2191` (matches CI `sha256sums`); kernel 3,630,330 / root 57,555,968, inventory RESULT: PASS; `version.buildinfo` `r0-740103d`; 515 packages; kmods 165, all `5.4.284`, none off-version; `xr30-network-tuning 3.0.0-1`; `smartmontools 7.2-1` present (DiskMan menu blocker); docker/dockerd/containerd/dockerman/luci-lib-docker/irqbalance/tini/runc all absent; `lan-ip.txt` 192.168.2.1.
 - Archived as `firmware/xr30-fullspeed-sysupgrade.bin`. NOT flashed; flashing requires separate owner approval.
+
+## 2026-12-27 default LAN management address updated
+- Owner requested the next router management address to be `192.168.88.1`.
+- On feature branch `feat/xr30-lan-88`, the active custom workflow default `lan_ip`, legacy `scripts/diy.sh`, preinit IP/broadcast in `configs/rax3000z-emmc.config`, and user-facing documentation now use `192.168.88.1` / `192.168.88.255`.
+- U-Boot's separate web interface reference at `192.168.1.1` remains unchanged; it is not the running firmware LAN address.
+- Existing archived image `firmware/xr30-fullspeed-sysupgrade.bin` remains a historical `192.168.2.1` artifact and was not modified.
+
+## 2026-12-28 offline review of four vendor images
+- [Comparison, evidence, and proposed checks](XR30_VENDOR_REVIEW.md): four vendor archives vs local full-speed and legacy archives; no firmware, build, or router change. The existing LAN work is separate.
+- The July vendor DTB and full-speed DTB differ only in eMMC maximum clock (52 vs 26 MHz). Retain native XR30, 26 MHz, factory calibration, and the current partition layout.
+- Pending: reconcile historical RAM/board notes, tighten p5 from 2048 to 2000 MiB, check clean-install Wi-Fi defaults and first-match eMMC upgrade dispatch. Vendor B/C select NAND internally; D has conditional disk initialization. These are offline findings, not runtime tests.
+- Verified locally: project doctor PASS; 34 existing unit tests OK. Cross-checked all six archive hashes, kernel/root lengths, FIT checks, fwtool metadata, board IDs, clocks and package counts. Reproduced the p5 guard gap with an input of 2,097,152,001 B; all six real samples fit even with the 1/8 MiB kernel/root reserves. No CI dispatch.
+
+## 2026-12-28 · 方案 A：独立 OpenWrt 25.12.7 构建线（离线阶段）
+- 本地分支 `feat/xr30-openwrt-2512`，基于 `0561902`，含之前的 LAN 变更及商家对比。保留 21.02 与旧镜像。新线来源 `shiyu1314/openwrt-source@10a032bd64de5ace04cc28f8ad6300e4173352d0`；[完整版本锁、来源与验收步骤](XR30_2512.md)。
+- 目标 `cmcc,xr30-emmc`、Linux 6.12.122、mt_wifi 7.6.7.3。默认 LAN `192.168.88.1/24`，首启用网线；保留 26 MHz、GPIO34/35、原机校准和单 kernel/rootfs。p5 改按实测 2,097,152,000 B，两条线 p4/p5 分别预留 1/8 MiB。旧板名不作为新板名的别名。
+- 已核实 5 个 feed 声明、18 个源文件指纹、三个档位的实际源码子集补丁与 YAML 步骤复用。31/55/71 是显式请求数，不是安装结果。Tailscale、AdGuard Home 按锁定 LuCI 源码检查菜单和 ACL、按文件树核对视图路径；DiskMan 对照参考镜像内菜单、权限和视图。未做浏览器登录或实机验证。
+- 参考镜像 332 包、98 个 kmod 的内核依赖与其自身 ABI 一致，52 MHz 被预期拦截；5 份本地 21.02 归档通过结构、容量和 26 MHz 检查。可选 Mihomo 核心仅离线验哈希和 ELF 架构，默认不打包。
+- 本地 doctor、`bash -n scripts/build_2512.sh`、52 项单测（34 原有 + 18 新增）和 `git -c core.whitespace=cr-at-eol diff --check` 通过。超大 kernel 用例输出的 FAIL 是预期拦截。
+- 尚未运行 Linux `make defconfig`、完整编译或新工作流。下一步经机主确认后在干净 Linux 环境或机主仓库依次验证 baseline → performance → full。无新版镜像或成品 SHA-256；未提交、推送、发布或访问设备。
