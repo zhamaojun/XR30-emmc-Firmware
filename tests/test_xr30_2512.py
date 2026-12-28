@@ -145,6 +145,17 @@ class PortChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 x.check_config(bad, 'baseline', LAN)
 
+    def test_mt_wifi_wext_power_fields_required_after_defconfig(self):
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        for profile in x.PROFILES:
+            cfg = x.config(profile, LAN) + identity
+            x.check_config(cfg, profile, LAN, resolved=True)
+            for key in ('MTK_WIFI_EAP_FEATURE', 'MTK_MGMT_TXPWR_CTRL'):
+                bad = cfg.replace(f'CONFIG_{key}=y', f'# CONFIG_{key} is not set')
+                with self.subTest(profile=profile, key=key), self.assertRaisesRegex(ValueError, key):
+                    x.check_config(bad, profile, LAN, resolved=True)
+
     def test_calibration_config_cannot_revert_to_driver_defaults(self):
         cfg = x.config('full', LAN)
         for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT'):

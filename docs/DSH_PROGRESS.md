@@ -144,3 +144,8 @@ Agent: DSH (baseline CI verified 2026-11-13)
 - 参考镜像 332 包、98 个 kmod 的内核依赖与其自身 ABI 一致，52 MHz 被预期拦截；5 份本地 21.02 归档通过结构、容量和 26 MHz 检查。可选 Mihomo 核心仅离线验哈希和 ELF 架构，默认不打包。
 - 本地 doctor、`bash -n scripts/build_2512.sh`、52 项单测（34 原有 + 18 新增）和 `git -c core.whitespace=cr-at-eol diff --check` 通过。超大 kernel 用例输出的 FAIL 是预期拦截。
 - 尚未运行 Linux `make defconfig`、完整编译或新工作流。下一步经机主确认后在干净 Linux 环境或机主仓库依次验证 baseline → performance → full。无新版镜像或成品 SHA-256；未提交、推送、发布或访问设备。
+
+## 2026-12-29 · 25.12.7 首次 CI 与 MTK 驱动修复
+- 经机主确认，提交 `db543cce1d5b187e65a9c53f22ba1843509a499e` 并推送到机主功能分支。[首次运行](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52330655967/job/161848595185) 的 baseline 进入 Linux 编译，目标和 LAN `192.168.88.1` 正确；失败后其余两档跳过。证据 ZIP SHA-256 `419a641edd5c2e451b7220295313e87f2ba3b296f7f761512786d3c44801cc6c`，未生成成品。
+- 首条致命错误是 `ap_cfg.c:29999` 缺少 `MgmtTxPwr`、`EpaFeGain`、`TxPwrDelta`。锁定的 `011-fix-wext-txpwr.patch` 无条件读取这些字段，原厂 7.6.7.3 `rtmp.h` 仅在 `MGMT_TXPWR_CTRL` 下定义它们。首轮 `selected-config.txt` 中 `MTK_WIFI_EAP_FEATURE=y` 但 `MTK_MGMT_TXPWR_CTRL` 未选。三档显式要求两者，`make defconfig` 后若丢失立即中止。未修改无线功率值、校准、eMMC 或首启策略。
+- 首轮可选包的 Kconfig 递归提示与该编译错误分开记录；未选中涉及的六个包。改进 CI 首错筛选并保留有界日志尾部，避免忽略项和回显命令占满错误摘要。

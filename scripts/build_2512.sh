@@ -33,7 +33,10 @@ make -C "$src" -j4 download V=s
 jobs=$(nproc)
 if ((jobs > 4)); then jobs=4; fi
 make -C "$src" -j"$jobs" V=s world 2>&1 | tee work/compile.log || {
-    grep -m 30 -Ei 'error:|cannot find|failed to build|Error [0-9]' work/compile.log | tee "$ev/first-errors.txt" || true
+    # Ignore echoed recipes and non-fatal host tool cleanups. Save context even if no diagnostic matches.
+    LC_ALL=C grep -aEm 30 ':[0-9]+(:[0-9]+)?: (fatal )?error:|^ *ERROR: |: undefined reference to |^collect2: error:|No space left on device' \
+        work/compile.log | cut -c1-1024 | tee "$ev/first-errors.txt" || true
+    tail -n 120 work/compile.log | cut -c1-1024 > "$ev/build-tail.txt"
     exit 1
 }
 python3 scripts/inspect_2512.py "${args[@]}"
