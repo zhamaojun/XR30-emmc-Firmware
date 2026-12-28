@@ -179,7 +179,7 @@ def check_config(text, profile, lan, *, resolved=False):
                     MTK_MT_WIFI_MT7981_20261117='y', MTK_WIFI_FW_BIN_LOAD='y',
                     MTK_WIFI_EAP_FEATURE='y', MTK_MGMT_TXPWR_CTRL='y',
                     MTK_MAP_SUPPORT='y', MTK_INTERWORKING='y', MTK_DOT11K_RRM_SUPPORT='y',
-                    MTK_DOT11R_FT_SUPPORT='y', MTK_WNM_SUPPORT='y',
+                    MTK_DOT11R_FT_SUPPORT='y', MTK_WNM_SUPPORT='y', MTK_OFFCHANNEL_SCAN_FEATURE='y',
                     MTK_DBDC_MODE='y', MTK_WARP_V2='y', WED_HW_RRO_SUPPORT='y',
                     WARP_VERSION='2', WARP_CHIPSET='"mt7981"', first_card_name='"MT7981"')
     for k, v in required.items():

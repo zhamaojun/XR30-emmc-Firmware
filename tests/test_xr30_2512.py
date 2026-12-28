@@ -168,6 +168,18 @@ class PortChecks(unittest.TestCase):
                 with self.subTest(profile=profile, key=key), self.assertRaisesRegex(ValueError, key):
                     x.check_config(bad, profile, LAN, resolved=True)
 
+    def test_map_channel_query_requires_offchannel_type_in_all_profiles(self):
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        key = 'CONFIG_MTK_OFFCHANNEL_SCAN_FEATURE'
+        for profile in x.PROFILES:
+            for resolved in (False, True):
+                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                x.check_config(cfg, profile, LAN, resolved=resolved)
+                bad = cfg.replace(f'{key}=y', f'# {key} is not set')
+                with self.subTest(profile=profile, resolved=resolved), self.assertRaisesRegex(ValueError, key):
+                    x.check_config(bad, profile, LAN, resolved=resolved)
+
     def test_calibration_config_cannot_revert_to_driver_defaults(self):
         cfg = x.config('full', LAN)
         for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT'):
