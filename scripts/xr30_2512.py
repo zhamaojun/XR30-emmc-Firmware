@@ -82,6 +82,7 @@ WIFI_CONVERTER = 'usr/share/ucode/mtwifi/converter.uc'
 WIFI_SETUP = 'usr/share/ucode/mtwifi/config.uc'
 DAT_FILES = ('mt7981.dbdc.b0.dat', 'mt7981.dbdc.b1.dat')
 FW_PATCH = 'package/network/config/firewall4/patches/999-01-firewall4-add-fullcone-support.patch'
+FW_BCM_PATCH = 'package/network/config/firewall4/patches/999-02-firewall4-add-bcm-fullconenat-support.patch'
 L1 = 'package/mtk/drivers/wifi-profile/files/mt7981/l1profile.dat'
 RADIO_FW = {
     '7981_WACPU_RAM_CODE_release.bin': '0284e9639ddf861392562b0c68bc9830f0dd819a677728966148afaf6bb7e766',
@@ -187,10 +188,11 @@ def check_config(text, profile, lan, *, resolved=False):
         require(flags.get(k) == v, f'CONFIG_{k}: expected {v}, got {flags.get(k)}')
     for key in ['MTK_MT_WIFI', 'MTK_MT_AP_SUPPORT', 'MTK_WHNAT_SUPPORT']:
         require(flags.get(key) in ('y', 'm'), f'{key} missing')
-    # The driver defaults these to y. Require an explicit opt-out in both
-    # the input fragment and the resolved 25.12.7 configuration.
+    # Require explicit opt-outs in both the fragment and the resolved config.
+    # Radiotap defaults to y even when the separate sniffer switch is off.
     disabled = set(re.findall(r'^# CONFIG_(\S+) is not set$', text, re.M))
-    for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT'):
+    for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT',
+                'MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT'):
         require(key in disabled and key not in flags, f'CONFIG_{key}: expected explicit disable')
     check_packages({k[8:] for k, v in flags.items() if k.startswith('PACKAGE_') and v == 'y'}, profile)
 
@@ -227,6 +229,17 @@ def openclash_recipe(text):
             'review OpenClash translation dependencies')
     anchor = 'include $(INCLUDE_DIR)/package.mk'
     return replace_once(text, anchor, 'PKG_BUILD_DEPENDS:=luci-base/host\n\n' + anchor)
+
+
+def firewall_changes(root):
+    # 999-02 uses the line added by 999-01 as context, not as an addition.
+    first, second = root / FW_PATCH, root / FW_BCM_PATCH
+    patch = first.read_text()
+    for key in ('fullcone', 'fullcone4', 'fullcone6'):
+        patch = replace_once(patch, f"\n+\toption {key} '1'\n", f"\n+\toption {key} '0'\n")
+    bcm = replace_once(second.read_text(), "\n \toption fullcone '1'\n", "\n \toption fullcone '0'\n")
+    require("\n+\toption brcmfullcone '0'\n" in bcm, 'unexpected brcmfullcone default')
+    return {first: patch, second: bcm}
 
 
 def radio_template(text):
@@ -296,17 +309,12 @@ def overlay(root, profile, lan):
             recipe[1].split('endef')[0], 'wrong image recipe')
     dts = replace_once((root / DTS).read_text(), 'max-frequency = <52000000>;',
                        'max-frequency = <26000000>;')
-    # TurboACC is not the only source of fullcone defaults. Set fw4's initial
-    # defaults to off too, before any interface can start.
-    patch = (root / FW_PATCH).read_text()
-    for key in ['fullcone', 'fullcone4', 'fullcone6']:
-        patch = replace_once(patch, f"+\toption {key} '1'", f"+\toption {key} '0'")
     mk = root / 'package/Makefile'
     line = '$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)'
     prepared = replace_once(mk.read_text(), line, line[:-1] + ',' + OFF + ')')
     files = root / 'files'
     require(not files.exists() and not (root / '.config').exists(), 'use a fresh checkout without files/ or .config')
-    changes = {**wireless_changes(root), root / DTS: dts, root / FW_PATCH: patch, mk: prepared,
+    changes = {**wireless_changes(root), **firewall_changes(root), root / DTS: dts, mk: prepared,
                root / '.config': cfg, files / 'etc/config/turboacc': TURBO}
     if profile == 'full':
         changes[files / 'etc/config/fstab'] = FSTAB

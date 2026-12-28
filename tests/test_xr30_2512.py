@@ -194,6 +194,35 @@ class PortChecks(unittest.TestCase):
                 with self.subTest(profile=profile, resolved=resolved), self.assertRaisesRegex(ValueError, key):
                     x.check_config(bad, profile, LAN, resolved=resolved)
 
+    def test_both_netif_rx_ni_paths_disabled_even_after_defconfig(self):
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        for profile in x.PROFILES:
+            for resolved in (False, True):
+                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                x.check_config(cfg, profile, LAN, resolved=resolved)
+                for key in ('MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT'):
+                    opt = f'# CONFIG_{key} is not set'
+                    for bad in (cfg.replace(opt, ''), cfg.replace(opt, f'CONFIG_{key}=y'), cfg + f'CONFIG_{key}=y\n'):
+                        with self.subTest(profile=profile, key=key, resolved=resolved), self.assertRaisesRegex(ValueError, key):
+                            x.check_config(bad, profile, LAN, resolved=resolved)
+
+    def test_firewall_patch_context_follows_fullcone_default(self):
+        with scratch() as d:
+            initial = '@@\n' + ''.join(f"+\toption {key} '1'\n" for key in ('fullcone', 'fullcone4', 'fullcone6'))
+            context = "@@\n \toption fullcone '1'\n+\toption brcmfullcone '0'\n"
+            first = put(d, x.FW_PATCH, initial)
+            second = put(d, x.FW_BCM_PATCH, context)
+            result = x.firewall_changes(d)
+            self.assertEqual(result[first], initial.replace("'1'", "'0'"))
+            self.assertEqual(result[second], context.replace("'1'", "'0'"))
+            self.assertEqual(result[first].splitlines()[1][1:], result[second].splitlines()[1][1:])
+            for bad in (context * 2, context.replace(' \t', '+\t'), context.replace("'0'", "'1'")):
+                put(d, x.FW_BCM_PATCH, bad)
+                with self.assertRaises(ValueError):
+                    x.firewall_changes(d)
+            self.assertEqual(first.read_text(), initial)
+
     def test_calibration_config_cannot_revert_to_driver_defaults(self):
         cfg = x.config('full', LAN)
         for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT'):
