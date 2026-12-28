@@ -168,6 +168,20 @@ class PortChecks(unittest.TestCase):
                 with self.subTest(profile=profile, key=key), self.assertRaisesRegex(ValueError, key):
                     x.check_config(bad, profile, LAN, resolved=True)
 
+    def test_map_association_profile_and_reference_revision(self):
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        r2, r3 = ('CONFIG_MTK_MAP_R2_VER_SUPPORT', 'CONFIG_MTK_MAP_R3_VER_SUPPORT')
+        for profile in x.PROFILES:
+            for resolved in (False, True):
+                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                x.check_config(cfg, profile, LAN, resolved=resolved)
+                # Kconfig hides R3 completely when R2 is disabled (run 52380384532).
+                old = cfg.replace(f'{r2}=y', f'# {r2} is not set').replace(f'{r3}=y\n', '')
+                for key, bad in [(r2, old), (r3, cfg.replace(f'{r3}=y', f'# {r3} is not set'))]:
+                    with self.subTest(profile=profile, resolved=resolved, key=key), self.assertRaisesRegex(ValueError, key):
+                        x.check_config(bad, profile, LAN, resolved=resolved)
+
     def test_map_channel_query_requires_offchannel_type_in_all_profiles(self):
         identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
                     'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
