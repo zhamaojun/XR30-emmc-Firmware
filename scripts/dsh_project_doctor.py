@@ -15,6 +15,8 @@ required = [
     '.github/workflows/build-xr30-2512.yml', 'configs/xr30-2512-mtk.config',
     'scripts/build_2512.sh', 'scripts/xr30_2512.py', 'scripts/xr30_image.py',
     'scripts/inspect_2512.py', 'scripts/preflight_2512.py', 'tests/test_xr30_2512.py', 'docs/XR30_2512.md',
+    'scripts/tuning_2512.py', 'configs/xr30-2512/openclash.sh', 'configs/xr30-2512/xr30.js',
+    'tests/test_tuning_2512.py', 'tests/xr30_2512_ui.js', 'scripts/install_2512_deps.sh',
     'scripts/configure.py', 'scripts/custom_prepare.sh', 'scripts/patch_led.py',
     'scripts/patch_xr30_target.py',
     'scripts/firmware_preflight.py', 'scripts/verify_images.py',
@@ -94,6 +96,7 @@ if port.is_file():
         errors.append('25.12.7 must remain manual, read-only and pinned')
 
 for name in ['scripts/xr30_2512.py', 'scripts/xr30_image.py', 'scripts/inspect_2512.py', 'scripts/preflight_2512.py',
+             'scripts/tuning_2512.py', 'tests/test_tuning_2512.py',
              'scripts/configure.py', 'scripts/patch_led.py', 'scripts/patch_xr30_target.py',
              'scripts/firmware_preflight.py', 'scripts/verify_images.py']:
     p=root/name

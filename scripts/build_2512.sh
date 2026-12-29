@@ -9,6 +9,9 @@ case "${BUNDLE_CORE:-false}" in true|false) ;; *) exit 2 ;; esac
     echo 'Use an unprivileged Linux build directory without spaces.' >&2; exit 2;
 }
 for cmd in curl git python3 make gcc g++ gawk rsync unsquashfs patch tar xz zstd; do command -v "$cmd"; done
+if [[ $PROFILE != baseline || ${XR30_THROUGH:-baseline} != baseline ]]; then
+    for cmd in node ruby busybox luac5.1; do command -v "$cmd"; done
+fi
 mkdir work  # never reuse .config, a source tree, downloads or output from another profile
 src=$PWD/work/openwrt
 ev=$PWD/work/evidence
@@ -41,7 +44,7 @@ stage() {
     }
 }
 # Catch missing high-tier packages before spending hours on two lower tiers.
-# This resolves Kconfig only, outside the baseline checkout. No image is built.
+# Check the end-stage overlay, plugin sources and Kconfig in a separate tree.
 if [[ ${args[1]} == baseline && ${XR30_THROUGH:-baseline} != baseline ]]; then
     stage preview python3 scripts/xr30_2512.py preview "$src" "$XR30_THROUGH" "$LAN_IP"
 fi

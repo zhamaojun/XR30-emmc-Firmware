@@ -13,6 +13,7 @@ import tempfile
 from verify_images import sha256, KERNEL_LIMIT, ROOT_LIMIT
 from xr30_image import NATIVE, inspect_image
 import xr30_2512 as x
+import tuning_2512 as tuning
 from xr30_2512 import require
 
 DEVICE_ID = 'cmcc_xr30-emmc'
@@ -149,6 +150,55 @@ def check_store(root):
     require(text(root, 'etc/.app_store.version').strip() == '0.2.1-r1', 'iStore version mismatch')
 
 
+APPLICATION_HASHES = {
+    **tuning.PATCHED,
+    'usr/share/openclash/uci.sh': tuning.UCI_SHA,
+    'etc/init.d/vnstat': tuning.VNSTAT_INIT_SHA,
+    'etc/init.d/dnsmasq': '610f043921f86083ef8e28f34acc2f853145469c6ae4f2994670916bb4062a7f',
+    'etc/config/dhcp': 'a3ab720d8cd674dced9d6c22963a900e700480d9e666285c52c0cf0a418ba5bb',
+    'etc/config/smartdns': '2154e5670096b6f0190acbc8da3b95963b2a90bdc56b3c5fbf00e52ce652793b',
+    'etc/config/sqm': '60e04dc9ff768497b602b478a55e860915b46c3751c0d994dfc2ffc69f58df64',
+}
+
+
+def check_application_links(root):
+    for name in (tuning.INIT, tuning.YAML, tuning.DOMAIN, tuning.WATCHDOG, 'etc/init.d/vnstat', 'etc/init.d/dnsmasq'):
+        require(regular(root, name).stat().st_mode & 0o111, f'not executable: {name}')
+    for link in ('S99openclash', 'K15openclash', 'S60vnstat', 'S19dnsmasq'):
+        path = root / 'etc/rc.d' / link
+        require(path.is_symlink() and path.readlink() == Path('../init.d') / link[3:], f'bad rc.d link: {link}')
+
+
+def check_applications(root, profile):
+    """Inspect only: no service actions, UCI calls or execution of image files."""
+    require(profile in x.PROFILES, 'unknown application profile')
+    active = {pkg: 'www/' + view for pkg, view, _ in tuning.views(profile)}
+    excluded = ['www/' + view for pkg, view, _ in tuning.views('full') if pkg not in active]
+    if profile == 'baseline':
+        excluded += [tuning.HELPER, tuning.INIT, 'etc/config/vnstat']
+    for name in excluded:
+        require(not (root / name).exists() and not (root / name).is_symlink(), f'unexpected application: {name}')
+    if not active:
+        return {}
+    hashes = APPLICATION_HASHES.copy()
+    for name, digest in hashes.items():
+        require(sha256(regular(root, name)) == digest, f'application file drift: {name}')
+    check_application_links(root)
+    for name, expected in [('etc/config/vnstat', tuning.VNSTAT), (tuning.HELPER, tuning.asset('xr30.js'))]:
+        require(regular(root, name).read_bytes() == expected.encode(), f'application file drift: {name}')
+        hashes[name] = sha256(root / name)
+    for package, name in active.items():
+        # jsmin runs on htdocs, not the standalone helper in files/.
+        js = text(root, name)
+        compact = re.sub(r'\s+', '', js)
+        call = re.sub(r'\s+', '', tuning.view_call(package, profile))
+        require(js.count("'require xr30';") == 1 and compact.count(call) == 1
+                and js.index("'require xr30';") < js.find('return view.extend('), f'LuCI hook missing: {name}')
+        tuning.check_js(js)
+        hashes[name] = sha256(root / name)
+    return hashes
+
+
 def check_root(root, profile, lan, bundle, versions):
     check_apk(text(root, 'lib/apk/db/installed'), versions)
     check_lan(root, lan)
@@ -178,7 +228,6 @@ def check_root(root, profile, lan, bundle, versions):
     require('turboacc' in starts and not starts.intersection(x.OFF.split()), 'unexpected rc.d defaults')
     check_init_scripts(root)
     if profile != 'baseline':
-        regular(root, 'usr/lib/lua/luci/controller/openclash.lua')
         regular(root, 'etc/init.d/smartdns')
         for name, key in [('openclash', 'enable'), ('upnpd', 'enabled'), ('sqm', 'enabled')]:
             check_off(text(root, 'etc/config/' + name), key, name)
@@ -203,6 +252,7 @@ def check_root(root, profile, lan, bundle, versions):
     else:
         core = root / x.CORE_PATH
         require(not core.exists() and not core.is_symlink(), 'unexpected Mihomo binary')
+    return check_applications(root, profile)
 
 
 def check_index(index, image, digest, kernel):
@@ -246,12 +296,14 @@ def inspect(src, profile, lan, bundle):
         # Select ordinary directories only; do not try to create /dev/console as root.
         subprocess.run(['unsquashfs', '-no-progress', '-no-xattrs', '-strict-errors', '-d', root,
                         squash, 'bin', 'sbin', 'etc', 'lib', 'usr', 'www'], check=True)
-        check_root(root, profile, lan, bundle, versions)
+        apps = check_root(root, profile, lan, bundle, versions)
     report = dict(info, profile=profile, lan=lan, bundled_core=bundle, packages=len(versions),
                   kernel_package=versions['kernel'], kmods=sum(p.startswith('kmod-') for p in versions),
                   file=image.name, sha256=digest, bytes=image.stat().st_size,
                   p4_free=KERNEL_LIMIT - info['kernel'], p5_free=ROOT_LIMIT - info['root'],
                   status='offline checks passed; hardware and bootloader untested')
+    if apps:
+        report['application_sha256'] = apps
     output = json.dumps(report, indent=2) + '\n'
     (evidence / 'image-inventory.json').write_text(output)
     print(output)
@@ -272,5 +324,5 @@ if __name__ == '__main__':
     args = ap.parse_args()
     try:
         inspect(args.src, args.profile, args.lan, args.bundle_core)
-    except (KeyError, OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+    except (KeyError, OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as exc:
         sys.exit(f'ERROR: {exc}')

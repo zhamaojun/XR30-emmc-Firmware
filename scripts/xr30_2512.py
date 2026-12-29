@@ -342,6 +342,8 @@ def wireless_changes(root):
 
 def overlay(root, profile, lan):
     """Validate every anchor before writing to an ephemeral source checkout."""
+    from tuning_2512 import application_changes
+
     cfg = config(profile, lan)
     check_config(cfg, profile, lan)
     for name, sha in AUDITED.items():
@@ -355,14 +357,17 @@ def overlay(root, profile, lan):
     line = '$(call prepare_rootfs,$(TARGET_DIR),$(TOPDIR)/files)'
     prepared = replace_once(mk.read_text(), line, line[:-1] + ',' + OFF + ')')
     files = root / 'files'
-    require(not files.exists() and not (root / '.config').exists(), 'use a fresh checkout without files/ or .config')
-    changes = {**wireless_changes(root), **firewall_changes(root), root / DTS: dts, mk: prepared,
+    require(all(not p.exists() and not p.is_symlink() for p in (files, root / '.config')),
+            'use a fresh checkout without files/ or .config')
+    apps = application_changes(root, profile)
+    changes = {**apps, **wireless_changes(root), **firewall_changes(root), root / DTS: dts, mk: prepared,
                root / '.config': cfg, files / 'etc/config/turboacc': TURBO}
     if profile == 'full':
         changes[files / 'etc/config/fstab'] = FSTAB
     for dest, text in changes.items():
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(text, encoding='utf-8', newline='\n')
+    return {dest.relative_to(root).as_posix(): hashlib.sha256(dest.read_bytes()).hexdigest() for dest in apps}
 
 
 def install_core(archive, root):
@@ -429,7 +434,9 @@ def prepare(root, profile, lan, bundle):
                 require(not recipe.is_symlink(), 'unexpected OpenClash Makefile link')
                 recipe.write_text(openclash_recipe(recipe.read_text(encoding='utf-8')), encoding='utf-8', newline='\n')
                 (evidence / 'openclash-makefile-sha256.txt').write_text(hashlib.sha256(recipe.read_bytes()).hexdigest() + '\n')
-    overlay(root, profile, lan)
+    apps = overlay(root, profile, lan)
+    if apps:
+        (evidence / 'application-shas.json').write_text(json.dumps(apps, indent=2, sort_keys=True) + '\n')
     shutil.copyfile(root / '.config', evidence / 'requested-config.txt')
     if bundle:
         archive = root.parent / 'mihomo.gz'
@@ -492,5 +499,5 @@ if __name__ == '__main__':
             (args.root.parent / 'evidence/driver-options.json').write_text(
                 json.dumps(active, indent=2, sort_keys=True) + '\n')
             print(f'{args.profile}: target, package selections, LAN, MT7981 options OK (Kconfig only)')
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(f'ERROR: {exc}')

@@ -1,5 +1,7 @@
 # RAX3000Z XR30 eMMC 固件验证与性能测试
 
+适用范围：[方案 A · OpenWrt 25.12.7](XR30_2512.md)。第九轮三档已完成离线验收，不含 2026-12-30 的七项本地优化。下列实机项目是待验证清单，不是已测数据或刷机许可。21.02 旧归档不套用本页默认值。
+
 ## 上机前必须核对
 
 - 确认设备真的是 **RAX3000Z 增强版 / XR30 / eMMC**，不是 XR30 NAND 或 RAX3000M NAND。
@@ -10,31 +12,44 @@
 
 ## GitHub Actions 验证顺序
 
-1. `baseline` ：验证 hanwckf 当前分支、XR30 LED GPIO 补丁、26 MHz eMMC 镜像生成。
-2. `performance` ：在 baseline 成功基础上，增加 OpenClash、SmartDNS、WireGuard、Docker，检测依赖。
-3. `full` ：再加入 iStore、AdGuard Home、Tailscale、SQM（仅安装，不默认启用）。
-4. 每一步保存 `selected-config.txt`、`upstream-source-sha.txt`、CI 日志。把成功构建的各 feed SHA 和 OpenClash SHA 固定后再重复构建。
+1. `baseline`：锁定 `shiyu1314/openwrt-source` 与各 feed，验证原生 XR30、26 MHz eMMC、MTK 无线、HNAT、BBR、eQoS 预设和 LuCI。第九轮实装 182 包。
+2. `performance`：增加 OpenClash（本轮不含 Mihomo）、SmartDNS、WireGuard、WOL、UPnP、SQM/CAKE 和 vnStat2。实装 256 包。
+3. `full`：增加 iStore、AdGuard Home、Tailscale、DiskMan、ttyd、Watchcat 和 nlbwmon 等。实装 339 包，不含 Docker。
+4. 每档独立保留来源 SHA、配置、驱动选项、安装清单、CI 日志链接、镜像报告和校验和。逐档核对 APK 与内核 ABI，不跨档混装模块。优化版高两档另查 `application-shas.json` 和 `application_sha256`，核对 OpenClash、vnStat2、LuCI 入口和服务链接。第九轮没有这两个新证据项。
 5. 如果发生编译失败，定位**第一条真正的编译错误**，不进行无意义整套重试。
 
-## 上机后检查（在备份完成、确认可恢复后）
+## 首次运行检查（仅在另获授权、备份完成且已确认可恢复后）
 
-- 设备能启动、LAN/WAN 地址和 LAN DHCP 正确，投影白灯与红灯时序正确。
+- 新装双频关闭，先隔离 WAN，网线接 LAN1，确认 DHCP 与 `192.168.88.1/24`，优先 HTTPS，先设独立管理密码。不要整包恢复 21.02 配置、IPK 或 kmod。
+- 对照实际内存、网口和 MAC，检查白灯/红灯时序、eMMC I/O 与 CRC 日志。按[历史布局](verified-device-layout.md)核对 p5、p6；仅查看磁盘信息，不挂载、初始化或格式化 `/dev/mmcblk0p6`。
 - Wi-Fi 2.4GHz/5GHz 能开启，MAC、发射地区参数正确，无异常温度和内核错误。
 - 查看 HNAT 状态、CPU 负载、直连 WAN↔LAN 性能；不要用单个 Speedtest 断言硬件 NAT 是否生效。
-- 测 OpenClash 关闭/开启下直连与代理性能，确认直连仍能有效使用硬件转发路径。
-- 分别验证 DNS：53 端口仅由一个对客户端提供服务；检查 DHCP DNS 和本机解析、防泄漏、防回环。
+- 先在 OpenClash 关闭时分别观察 WAN 未就绪和已获 DNS 的状态：核对 dnsmasq 是否重启、上游是否意外变化、uHTTPd 参数是否改变。没有核心与配置时不测代理性能。
+- 首次仅 dnsmasq 监听 LAN 53。检查 DHCP 下发、本机和客户端解析，再逐一验证 SmartDNS 或 AdGuard Home，避免端口冲突和回环。不要假定独立管理台端口。
 - 组网：WireGuard / Tailscale 分别验证远程访问、MTU、子网路由及 LAN 可见性；不要同时强制接管默认路由。
-- Docker：把数据放到正确挂载的 eMMC 数据分区，先不自动初始化或格式化 `/dev/mmcblk0p7`。
-- QoS：先采集基础吞吐和满载延迟，随后只启用 MTK eQoS 或 SQM/CAKE 中一套方案，对比延迟/吞吐/CPU。
+- 统计：第九轮 vnStat2 需先选择实际接口；优化版新装预选 `eth1`。nlbwmon 默认数据库在临时目录，分别验证计数与重启后的保留情况。不要以空图判定缺包。
 - IPv4 NAT：先确认公网/CGNAT 情况和上游 NAT 层数；UPnP 的外网映射不等于自动获得公网 IPv4。
 
-## 建议测试表
+## 七项优化专项验收（待新镜像、另获实机授权后）
+
+1. 新装、保留配置分别记录。干净关闭时，WAN 未就绪和已就绪两种情况下，核对开机日志、dnsmasq 进程、解析策略及定时任务，确认未由 OpenClash 触发清理。真实停用和有恢复标志时仍应清理，不用“关闭时从不重启”作判断标准。
+2. 有合规核心与配置后，对照启用前、运行中、停用后的首个 dnsmasq 的单值/列表上游、`noresolv`、`resolvfile`、`localuse`、缓存、AAAA 和第二实例。核对 WAN 空文件、指定服务器、分域留空、普通与快速启动缺 DNS、运行中切换 `respect-rules`；缺必填项应有提示且不补公网地址。手动重启不改解析策略。区分订阅明确指定和程序隐式回退。
+3. 比对首启前后 uHTTPd 超时及并发、nginx（如有）和防火墙 include。检查 LuCI 登录、长日志显示和控制台端口变更，不能以延长全局超时来掩盖异常。
+4. full 用当前内网 IPv4 或 IPv6 ULA、实际协议和端口打开 AdGuard Home；无权限、域名、非法端口或服务未启动时不应导致 LuCI 白屏。页面不应自动启服务、开 WAN 或保存试填值。核对设置与临时历史分别是否保留。
+5. 比较已知传输量与 vnStat2 `eth1` 的增量；PPPoE 逻辑口单独对照，记录加速开关、采样间隔及重启影响，不做重复累加。
+6. 对照 53、0、非默认端口和多 dnsmasq 实例。核对 SmartDNS 自动接管/转发提示与 AdGuard Home 拟用端口冲突提示；受限账户应提示人工核对。再看实际绑定地址、DNS 链和客户端解析，勿让上游互指。
+7. 默认 SQM 关闭，勾选时检查模板警告，取消后应保持原速率和 HNAT 策略。仅在下表 B 条件成立时单独试限速；不要直接应用模板。
+
+## 有线游戏与 UU 远程测试表
+
+固定同一有线终端、对端、节点和相近时段，每种场景至少测 3 次，记录中位吞吐、空闲与满载 RTT、抖动、丢包及 CPU。满载增量 = 同一目标满载 RTT − 空闲 RTT。下载与上传分开记录，不把历史单次结果当成限速值。
 
 | 场景 | 测量 | 判断 |
 |---|---|---|
-| 直连，HNAT on | LAN↔WAN 有线吞吐、CPU、丢包 | 与原版同条件对比 |
-| OpenClash on | 代理吞吐、CPU、DNS 和直连流量 | 切换配置后无 DNS 泄漏/回环 |
-| 满载上传下载 | `flent rrul`/Waveform bufferbloat、游戏 RTT | SQM 的收益是否抵消吞吐损失 |
+| A：直连满速 | HNAT 开，代理、SQM、eQoS 限速关；两端设备测 LAN↔WAN，分空闲、下载满载、上传满载 | 确定稳定吞吐及延迟增量；路由器自身发流不能替代转发测试 |
+| UU 远程 | 固定双方网络和画质，记录直连或中继、卡顿、掉线、帧延迟及同时间段上行占用 | 先区分中继路径与本地排队，不把 BBR 当作 UDP 加速 |
+| B：仅在 A 多次满载延迟明显时测 | 单独关闭 HNAT，先测无整形对照，再只开 CAKE；核实实际 WAN 出口，初始上下行各取稳定实测约 90% | 比较延迟收益与吞吐、CPU 代价；不照搬 SQM 的 85000/10000 kbit/s 或 eQoS 的 100/20 模板，不叠加整形 |
+| 可选代理对照 | 仅在另有合规核心与配置后测直连和代理吞吐、CPU、DNS 路径 | 分开记录开关前后变化，核对恢复行为 |
 | WireGuard | 双向带宽、持续 RTT | 稳定性与 MTU |
 | eMMC | `dmesg` I/O/CRC 错误 | 26MHz 稳定优先 |
 

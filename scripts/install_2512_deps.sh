@@ -7,8 +7,11 @@ packages=(
     libncurses-dev libssl-dev libelf-dev python3-setuptools python3-pyelftools python3-dev
     rsync swig unzip zlib1g-dev file wget curl qemu-utils cmake ninja-build pkgconf zstd
     xz-utils squashfs-tools libfuse-dev libgmp-dev libmpc-dev libmpfr-dev patch perl bzip2
-    time ccache libarchive-tools libxml-parser-perl jq xsltproc
+    time ccache libarchive-tools libxml-parser-perl jq xsltproc lua5.1
 )
+# Host parsers only. Do not replace an existing busybox package with a conflicting variant.
+if ! command -v busybox >/dev/null; then packages+=(busybox-static); fi
+if ! command -v ruby >/dev/null; then packages+=(ruby); fi
 missing=()
 for pkg in "${packages[@]}"; do
     if [[ $(dpkg-query -W -f='${db:Status-Status}' "$pkg" 2>/dev/null) != installed ]]; then
