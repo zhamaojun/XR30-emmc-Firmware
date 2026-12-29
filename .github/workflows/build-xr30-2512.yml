@@ -39,6 +39,7 @@ concurrency:
 
 env:
   LAN_IP: ${{ inputs.lan_ip }}
+  XR30_THROUGH: ${{ inputs.profile }}
   BUNDLE_CORE: ${{ inputs.bundle_core }}
   PYTHONUTF8: '1'
   PYTHONDONTWRITEBYTECODE: '1'

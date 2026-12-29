@@ -27,7 +27,7 @@ fi
 stage() {
     local name=$1 log="work/$1.log" rc
     shift
-    case "$name" in defconfig|preflight) log="$ev/$name.log" ;; esac
+    case "$name" in preview|defconfig|preflight) log="$ev/$name.log" ;; esac
     echo "== XR30: $name =="
     echo "$name" >> "$ev/stages.txt"
     "$@" 2>&1 | tee "$log" || {
@@ -40,6 +40,11 @@ stage() {
         exit "$rc"
     }
 }
+# Catch missing high-tier packages before spending hours on two lower tiers.
+# This resolves Kconfig only, outside the baseline checkout. No image is built.
+if [[ ${args[1]} == baseline && ${XR30_THROUGH:-baseline} != baseline ]]; then
+    stage preview python3 scripts/xr30_2512.py preview "$src" "$XR30_THROUGH" "$LAN_IP"
+fi
 stage prepare python3 scripts/xr30_2512.py prepare "${args[@]}"
 git -C "$src" diff --stat > "$ev/patch-stat.txt"
 stage defconfig make -C "$src" defconfig

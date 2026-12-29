@@ -141,6 +141,14 @@ def check_init_scripts(root):
                         f'review disk/environment initialization in {p.name}')
 
 
+def check_store(root):
+    for name in ('usr/lib/lua/luci/controller/store.lua', 'www/luci-static/istore/index.js',
+                 'usr/libexec/taskd', 'usr/libexec/tar-gnu', 'usr/libexec/xz-lzmautils',
+                 'etc/apk/keys/istore.pem', 'etc/apk/repositories.d/compat.list'):
+        regular(root, name)
+    require(text(root, 'etc/.app_store.version').strip() == '0.2.1-r1', 'iStore version mismatch')
+
+
 def check_root(root, profile, lan, bundle, versions):
     check_apk(text(root, 'lib/apk/db/installed'), versions)
     check_lan(root, lan)
@@ -176,6 +184,7 @@ def check_root(root, profile, lan, bundle, versions):
             check_off(text(root, 'etc/config/' + name), key, name)
     if profile == 'full':
         require('tailscale' in starts, 'LuCI requires the unpaired Tailscale daemon')
+        check_store(root)
         for pkg in MENUS:
             check_menu(root, pkg)
         for name in ('usr/share/rpcd/ucode/tailscale.uc', 'usr/share/rpcd/ucode/luci.diskman',

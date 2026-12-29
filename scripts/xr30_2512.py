@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = ('shiyu1314/openwrt-source', '10a032bd64de5ace04cc28f8ad6300e4173352d0')
@@ -47,8 +48,12 @@ PERF = set('''luci-app-openclash luci-compat kmod-tun kmod-nft-tproxy kmod-inet-
     kmod-wireguard wireguard-tools luci-proto-wireguard
     luci-app-wol luci-app-upnp miniupnpd-nftables luci-app-sqm sqm-scripts
     kmod-sched-cake iptables-nft luci-app-vnstat2 vnstat2 vnstati2'''.split())
+# Store selects tar, tar selects xz when TAR_XZ is on, but xz only *depends*
+# on the xz-utils menu. Leave the selected packages implicit to test that chain.
+STORE_DEPS = set('''tar xz libuci-lua mount-utils luci-lib-taskd luci-lib-xterm taskd
+    script-utils coreutils coreutils-stty'''.split())
 EXTRA = set('''tailscale luci-app-tailscale-community adguardhome luci-app-adguardhome
-    luci-app-nlbwmon nlbwmon luci-app-store luci-app-diskman parted blkid smartmontools
+    luci-app-nlbwmon nlbwmon luci-app-store xz-utils luci-app-diskman parted blkid smartmontools
     block-mount luci-app-ttyd ttyd luci-app-watchcat watchcat'''.split())
 PROFILES = {'baseline': BASE, 'performance': BASE | PERF, 'full': BASE | PERF | EXTRA}
 EXCLUDE = set('''dnsmasq ip-tiny tc-tiny tc-bpf nftables-nojson firewall iptables-zz-legacy
@@ -155,11 +160,17 @@ def config(profile, lan):
               '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set', driver]
     lines += [f'CONFIG_PACKAGE_{p}=y' for p in sorted(PROFILES[profile])]
     lines += [f'# CONFIG_PACKAGE_{p} is not set' for p in sorted(forbidden(profile))]
+    if profile != 'baseline':
+        # Ruby/YAML scripts do not need a JIT. Avoid the optional rust/host build.
+        lines.append('# CONFIG_RUBY_ENABLE_YJIT is not set')
     return '\n'.join(lines) + '\n'
 
 
-def check_packages(enabled, profile):
-    missing = sorted(PROFILES[profile] - enabled)
+def check_packages(enabled, profile, *, resolved=True):
+    required = PROFILES[profile]
+    if resolved and profile == 'full':
+        required = required | STORE_DEPS
+    missing = sorted(required - enabled)
     # APK adds the ABI number to libustream package names.
     wrong = sorted((forbidden(profile) & enabled) | {
         p for p in enabled if re.fullmatch(r'libustream-(?:wolfssl|mbedtls)\d+', p)})
@@ -217,7 +228,14 @@ def check_config(text, profile, lan, *, resolved=False):
     for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT',
                 'MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT', 'MTK_PCIE_ASPM_DYM_CTRL_SUPPORT'):
         require(key in disabled and key not in flags, f'CONFIG_{key}: expected explicit disable')
-    check_packages({k[8:] for k, v in flags.items() if k.startswith('PACKAGE_') and v == 'y'}, profile)
+    if profile != 'baseline':
+        require('RUBY_ENABLE_YJIT' in disabled and 'RUBY_ENABLE_YJIT' not in flags,
+                'CONFIG_RUBY_ENABLE_YJIT: expected explicit disable')
+    if resolved and profile == 'full':
+        for key in ('PACKAGE_TAR_XZ', 'PACKAGE_TAR_GZIP'):
+            require(flags.get(key) == 'y', f'CONFIG_{key}: missing GNU tar compression support')
+    check_packages({k[8:] for k, v in flags.items() if k.startswith('PACKAGE_') and v == 'y'},
+                   profile, resolved=resolved)
 
 
 def check_manifest(text, profile):
@@ -234,7 +252,8 @@ def check_manifest(text, profile):
     for pkg, version in {'kmod-mt_wifi': '6.12.122.7.6.7.3',
                          'kmod-conninfra': '6.12.122.20250408', 'kmod-warp': '6.12.122.20250408',
                          'tailscale': '1.106.4', 'adguardhome': '1.0.1', 'smartdns': '48.5',
-                         'luci-app-openclash': '0.48.002', 'luci-app-diskman': '1.0.0'}.items():
+                         'luci-app-openclash': '0.48.002', 'luci-app-diskman': '1.0.0',
+                         'luci-app-store': '0.2.1'}.items():
         if pkg in PROFILES[profile]:
             require(versions[pkg].split('-')[0] == version, f'{pkg} version drift: {versions[pkg]}')
     return versions
@@ -421,9 +440,41 @@ def prepare(root, profile, lan, bundle):
         (evidence / 'core.txt').write_text('not bundled\n')
 
 
+def preview(root, profile, lan):
+    """Resolve the requested end stage without sharing any inputs with baseline."""
+    require(profile in ('performance', 'full') and not root.exists(), 'preview needs a fresh build')
+    ev = root.parent.resolve() / 'evidence'
+    with TemporaryDirectory(dir=ev.parent, prefix='preview-') as tmp:
+        src = Path(tmp).resolve() / 'openwrt'
+        prepare(src, profile, lan, False)
+        requested = (src / '.config').read_text()
+        (ev / f'preview-{profile}-requested.txt').write_text(requested)
+        run('make', 'defconfig', cwd=src)
+        selected = (src / '.config').read_text()
+        (ev / f'preview-{profile}-selected.txt').write_text(selected)
+        if profile == 'full':
+            # Capture generated dependencies and a one-variable negative control
+            # for run 52418668754. Never modify the actual defconfig result.
+            metadata = (src / 'tmp/.config-package.in').read_text(errors='replace')
+            stanzas = re.findall(r'(?ms)^[ \t]*(?:menu)?config PACKAGE_(?:luci-app-store|tar|xz|xz-utils)\n'
+                                 r'.*?(?=^[ \t]*(?:menu)?config |\Z)', metadata)
+            (ev / 'preview-store-deps.txt').write_text('\n'.join(stanzas))
+            control = ev / 'preview-without-xz-utils.txt'
+            fragment = src.parent / 'control.config'
+            fragment.write_text(replace_once(requested, 'CONFIG_PACKAGE_xz-utils=y\n', ''))
+            run('./scripts/config/conf', f'--defconfig={fragment}', '-w', control, 'Config.in', cwd=src)
+            require((src / '.config').read_text() == selected, 'control overwrote selected config')
+            for label, value in [('without xz-utils', control.read_text()), ('requested', selected)]:
+                packages = set(re.findall(r'^CONFIG_PACKAGE_(\S+)=y$', value, re.M))
+                print(f'{label}:', sorted(packages & {'xz-utils', 'xz', 'tar', 'luci-app-store'}))
+        check_driver_options(selected)
+        check_config(selected, profile, lan, resolved=True)
+        print(f'{profile}: end-stage Kconfig preview passed; no packages built')
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('mode', choices=['prepare', 'verify'])
+    ap.add_argument('mode', choices=['prepare', 'verify', 'preview'])
     ap.add_argument('root', type=Path)
     ap.add_argument('profile', choices=PROFILES)
     ap.add_argument('lan')
@@ -432,6 +483,8 @@ if __name__ == '__main__':
     try:
         if args.mode == 'prepare':
             prepare(args.root, args.profile, args.lan, args.bundle_core)
+        elif args.mode == 'preview':
+            preview(args.root, args.profile, args.lan)
         else:
             selected = (args.root / '.config').read_text()
             active = check_driver_options(selected)

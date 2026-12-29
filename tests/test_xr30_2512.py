@@ -33,13 +33,22 @@ def put(root, name, value):
     return file
 
 
+def resolved_config(profile):
+    cfg = x.config(profile, LAN) + ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+    if profile == 'full':
+        cfg += ''.join(f'CONFIG_PACKAGE_{p}=y\n' for p in sorted(x.STORE_DEPS | {'TAR_XZ', 'TAR_GZIP'}))
+    return cfg
+
+
 def manifest(profile):
-    versions = {p: ('6.12.122-r1' if p.startswith('kmod-') else '1-r1') for p in x.PROFILES[profile]}
+    packages = x.PROFILES[profile] | (x.STORE_DEPS if profile == 'full' else set())
+    versions = {p: ('6.12.122-r1' if p.startswith('kmod-') else '1-r1') for p in packages}
     versions['kernel'] = '6.12.122~' + 'a' * 32 + '-r1'
     pins = {'kmod-mt_wifi': '6.12.122.7.6.7.3-r1', 'kmod-conninfra': '6.12.122.20250408-r1',
             'kmod-warp': '6.12.122.20250408-r1', 'luci-app-openclash': '0.48.002-r1',
             'tailscale': '1.106.4-r1', 'adguardhome': '1.0.1-r2', 'luci-app-diskman': '1.0.0-r4',
-            'smartdns': '48.5-r1'}
+            'smartdns': '48.5-r1', 'luci-app-store': '0.2.1-r1'}
     return ''.join(f'{name} - {pins.get(name, version)}\n' for name, version in sorted(versions.items()))
 
 
@@ -60,11 +69,9 @@ class PortChecks(unittest.TestCase):
                 x.check_driver_options(cfg + 'CONFIG_MTK_WLAN_SERVICE=y\n')
 
     def test_ate_needs_wlan_service_and_reference_aspm_policy(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         for profile in x.PROFILES:
             for resolved in (False, True):
-                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                cfg = resolved_config(profile) if resolved else x.config(profile, LAN)
                 for name in ('ATE_SUPPORT', 'WLAN_SERVICE', 'PCIE_ASPM_DYM_CTRL_SUPPORT'):
                     key = 'CONFIG_MTK_' + name
                     off, on = f'# {key} is not set', key + '=y'
@@ -103,6 +110,8 @@ class PortChecks(unittest.TestCase):
 
     def test_preflight_precedes_expensive_build(self):
         build = (ROOT / 'scripts/build_2512.sh').read_text(encoding='utf-8')
+        self.assertLess(build.index('stage preview '), build.index('stage prepare '))
+        self.assertIn('${args[1]} == baseline && ${XR30_THROUGH:-baseline} != baseline', build)
         self.assertEqual(re.findall(r'^stage (\w+) ', build, re.M),
                          ['prepare', 'defconfig', 'verify', 'prereq', 'download', 'preflight', 'compile', 'inspect'])
         self.assertIn('Hunk #[0-9]+ FAILED', build)
@@ -139,6 +148,7 @@ class PortChecks(unittest.TestCase):
         self.assertIn('default: baseline', workflow)
         self.assertIn('default: false', workflow)
         self.assertIn('persist-credentials: false', workflow)
+        self.assertIn('XR30_THROUGH: ${{ inputs.profile }}', workflow)
         for action in re.findall(r'uses: (\S+)', workflow):
             self.assertRegex(action, r'^actions/[\w-]+@[a-f0-9]{40}$')
         self.assertEqual(x.SOURCE, ('shiyu1314/openwrt-source', '10a032bd64de5ace04cc28f8ad6300e4173352d0'))
@@ -183,6 +193,90 @@ class PortChecks(unittest.TestCase):
         self.assertIn("option fullcone '0'", x.TURBO)
         self.assertIn("option auto_mount '0'", x.FSTAB)
 
+    def test_store_needs_xz_menu_and_resolved_dependency_chain(self):
+        cfg = x.config('full', LAN)
+        self.assertNotIn('CONFIG_PACKAGE_tar=y', cfg)
+        with self.assertRaisesRegex(ValueError, 'xz-utils'):
+            x.check_config(cfg.replace('CONFIG_PACKAGE_xz-utils=y', ''), 'full', LAN)
+        resolved = resolved_config('full')
+        x.check_config(resolved, 'full', LAN, resolved=True)
+        for pkg in x.STORE_DEPS | {'xz-utils', 'luci-app-store', 'TAR_XZ', 'TAR_GZIP'}:
+            with self.subTest(pkg=pkg), self.assertRaisesRegex(ValueError, pkg):
+                x.check_config(resolved.replace(f'CONFIG_PACKAGE_{pkg}=y', ''), 'full', LAN, resolved=True)
+            if not pkg.startswith('TAR_'):
+                with self.assertRaisesRegex(ValueError, pkg):
+                    x.check_manifest(manifest('full').replace(pkg + ' - ', 'missing - ', 1), 'full')
+        with self.assertRaisesRegex(ValueError, 'store version drift'):
+            x.check_manifest(manifest('full').replace('0.2.1-r1', '0.1.0-r1'), 'full')
+
+    def test_yjit_off_without_removing_ruby_or_yaml(self):
+        for profile in ('performance', 'full'):
+            cfg = resolved_config(profile)
+            for line in ('CONFIG_PACKAGE_ruby=y', 'CONFIG_PACKAGE_ruby-yaml=y', '# CONFIG_RUBY_ENABLE_YJIT is not set'):
+                self.assertIn(line, cfg)
+                with self.assertRaises(ValueError):
+                    x.check_config(cfg.replace(line, ''), profile, LAN, resolved=True)
+            with self.assertRaisesRegex(ValueError, 'YJIT'):
+                x.check_config(cfg + 'CONFIG_RUBY_ENABLE_YJIT=y\n', profile, LAN, resolved=True)
+
+    def test_preview_isolated_control_and_missing_store(self):
+        with scratch() as d, contextlib.redirect_stdout(io.StringIO()):
+            ev = d / 'evidence'
+            ev.mkdir()
+            marker = put(ev, 'profile.txt', 'baseline')
+            def prepare(src, profile, lan, bundle):
+                self.assertNotEqual(src, d / 'openwrt')
+                put(src, '.config', x.config(profile, lan))
+                put(src, 'tmp/.config-package.in', '\tconfig PACKAGE_luci-app-store\n\t\tdepends on PACKAGE_xz-utils\n')
+
+            def run(*args, cwd):
+                if args == ('make', 'defconfig'):
+                    put(cwd, '.config', selected)
+                else:
+                    self.assertEqual(args[0], './scripts/config/conf')
+                    self.assertEqual(args[2:], ('-w', ev.resolve() / 'preview-without-xz-utils.txt', 'Config.in'))
+                    control = Path(args[1].removeprefix('--defconfig=')).read_text()
+                    self.assertEqual(control, x.config('full', LAN).replace('CONFIG_PACKAGE_xz-utils=y\n', ''))
+                    args[3].write_text(control.replace('CONFIG_PACKAGE_luci-app-store=y', ''))
+
+            # On sandboxed Windows use the same workspace scratch helper as the
+            # outer fixture. Linux CI still exercises TemporaryDirectory cleanup.
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(x, 'prepare', prepare))
+                stack.enter_context(patch.object(x, 'run', run))
+                if sys.platform == 'win32':
+                    def tempdir(*, dir, prefix):
+                        self.assertEqual(dir, d.resolve())
+                        self.assertEqual(prefix, 'preview-')
+                        return scratch()
+                    stack.enter_context(patch.object(x, 'TemporaryDirectory', tempdir))
+                selected = resolved_config('full')
+                x.preview(d / 'openwrt', 'full', LAN)
+                self.assertIn('depends on PACKAGE_xz-utils', (ev / 'preview-store-deps.txt').read_text())
+                selected = selected.replace('CONFIG_PACKAGE_luci-app-store=y', '')
+                with self.assertRaisesRegex(ValueError, 'luci-app-store'):
+                    x.preview(d / 'openwrt', 'full', LAN)
+            self.assertEqual(marker.read_text(), 'baseline')
+            self.assertEqual(list(d.iterdir()), [ev])
+            self.assertEqual((ev / 'preview-full-selected.txt').read_text(), selected)
+
+    def test_store_requires_frontend_and_apk_files(self):
+        with scratch() as d:
+            files = [put(d, name, 'test') for name in (
+                'usr/lib/lua/luci/controller/store.lua', 'www/luci-static/istore/index.js',
+                'usr/libexec/taskd', 'usr/libexec/tar-gnu', 'usr/libexec/xz-lzmautils',
+                'etc/apk/keys/istore.pem', 'etc/apk/repositories.d/compat.list')]
+            version = put(d, 'etc/.app_store.version', '0.2.1-r1\n')
+            gate.check_store(d)
+            for path in files:
+                path.write_text('')
+                with self.assertRaisesRegex(ValueError, 'empty'):
+                    gate.check_store(d)
+                path.write_text('test')
+            version.write_text('other')
+            with self.assertRaisesRegex(ValueError, 'version mismatch'):
+                gate.check_store(d)
+
     def test_lan_overrides_and_rejections(self):
         for invalid in ('192.168.88.0', '192.168.88.255', '192.168.88.256', '127.0.0.1',
                         '100.64.1.1', '8.8.8.8', '::1', '10.0.0.1/24', '10.0.0.1\nmore'):
@@ -212,10 +306,8 @@ class PortChecks(unittest.TestCase):
                 x.check_config(bad, 'baseline', LAN)
 
     def test_mt_wifi_wext_power_fields_required_after_defconfig(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         for profile in x.PROFILES:
-            cfg = x.config(profile, LAN) + identity
+            cfg = resolved_config(profile)
             x.check_config(cfg, profile, LAN, resolved=True)
             for key in ('MTK_WIFI_EAP_FEATURE', 'MTK_MGMT_TXPWR_CTRL'):
                 bad = cfg.replace(f'CONFIG_{key}=y', f'# CONFIG_{key} is not set')
@@ -223,10 +315,8 @@ class PortChecks(unittest.TestCase):
                     x.check_config(bad, profile, LAN, resolved=True)
 
     def test_whnat_requires_map_routing_table_and_its_selects(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         for profile in x.PROFILES:
-            cfg = x.config(profile, LAN) + identity
+            cfg = resolved_config(profile)
             x.check_config(cfg, profile, LAN, resolved=True)
             for key in ('MTK_MAP_SUPPORT', 'MTK_INTERWORKING', 'MTK_WNM_SUPPORT',
                         'MTK_DOT11K_RRM_SUPPORT', 'MTK_DOT11R_FT_SUPPORT', 'MTK_DOT11W_PMF_SUPPORT'):
@@ -235,12 +325,10 @@ class PortChecks(unittest.TestCase):
                     x.check_config(bad, profile, LAN, resolved=True)
 
     def test_map_association_profile_and_reference_revision(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         r2, r3 = ('CONFIG_MTK_MAP_R2_VER_SUPPORT', 'CONFIG_MTK_MAP_R3_VER_SUPPORT')
         for profile in x.PROFILES:
             for resolved in (False, True):
-                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                cfg = resolved_config(profile) if resolved else x.config(profile, LAN)
                 x.check_config(cfg, profile, LAN, resolved=resolved)
                 # Kconfig hides R3 completely when R2 is disabled (run 52380384532).
                 old = cfg.replace(f'{r2}=y', f'# {r2} is not set').replace(f'{r3}=y\n', '')
@@ -249,23 +337,19 @@ class PortChecks(unittest.TestCase):
                         x.check_config(bad, profile, LAN, resolved=resolved)
 
     def test_map_channel_query_requires_offchannel_type_in_all_profiles(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         key = 'CONFIG_MTK_OFFCHANNEL_SCAN_FEATURE'
         for profile in x.PROFILES:
             for resolved in (False, True):
-                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                cfg = resolved_config(profile) if resolved else x.config(profile, LAN)
                 x.check_config(cfg, profile, LAN, resolved=resolved)
                 bad = cfg.replace(f'{key}=y', f'# {key} is not set')
                 with self.subTest(profile=profile, resolved=resolved), self.assertRaisesRegex(ValueError, key):
                     x.check_config(bad, profile, LAN, resolved=resolved)
 
     def test_both_netif_rx_ni_paths_disabled_even_after_defconfig(self):
-        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
-                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
         for profile in x.PROFILES:
             for resolved in (False, True):
-                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                cfg = resolved_config(profile) if resolved else x.config(profile, LAN)
                 x.check_config(cfg, profile, LAN, resolved=resolved)
                 for key in ('MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT'):
                     opt = f'# CONFIG_{key} is not set'
