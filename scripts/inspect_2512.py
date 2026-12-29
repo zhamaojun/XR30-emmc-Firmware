@@ -162,7 +162,7 @@ def check_root(root, profile, lan, bundle, versions):
     require(text(root, 'etc/config/turboacc') == x.TURBO, 'unexpected acceleration defaults')
     check_off(text(root, 'etc/config/eqos'), 'enabled', 'eQoS')
     fw = text(root, 'etc/config/firewall')
-    for key in ('fullcone', 'fullcone4', 'fullcone6'):
+    for key in ('fullcone', 'brcmfullcone', 'fullcone4', 'fullcone6'):
         check_off(fw, key, 'fw4')
     require(not re.search(r'''(?m)^\s*option\s+flow_offloading(?:_hw)?\s+['"]?(?:1|true|on)''', fw),
             'generic flow offload alongside HNAT')
@@ -215,7 +215,10 @@ def check_index(index, image, digest, kernel):
 def inspect(src, profile, lan, bundle):
     evidence = src.parent / 'evidence'
     out = src / 'bin/targets/mediatek/filogic'
-    x.check_config(text(src, '.config'), profile, lan, resolved=True)
+    selected = text(src, '.config')
+    x.check_config(selected, profile, lan, resolved=True)
+    require(x.check_driver_options(selected) == json.loads(text(evidence, 'driver-options.json')),
+            'driver options changed during compilation')
     images, manifests = list(out.glob('*sysupgrade*.bin')), list(out.glob('*.manifest'))
     require(len(images) == len(manifests) == 1, 'expected one image and one manifest')
     image = regular(out, images[0].name)

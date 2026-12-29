@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import firmware_preflight as preflight
 import inspect_2512 as gate
+import preflight_2512 as source_gate
 import verify_images as sizes
 import xr30_2512 as x
 import xr30_image as image
@@ -43,6 +44,71 @@ def manifest(profile):
 
 
 class PortChecks(unittest.TestCase):
+    def test_resolved_mtk_checks_all_flags_and_lists_all_differences(self):
+        for profile in x.PROFILES:
+            cfg = x.config(profile, LAN).replace('# CONFIG_WARP_MEMORY_LEAK_DBG is not set', '')
+            flags = x.check_driver_options(cfg)
+            self.assertEqual(len(flags), 96)
+            # Independently extracted from config-common at b3511f2; no final LF.
+            lines = sorted(f'CONFIG_{k}={v}' for k, v in flags.items())
+            self.assertEqual(hashlib.sha256('\n'.join(lines).encode()).hexdigest(),
+                             '68298355cd0618cdccbed6cf8017f187928b3d087f09ebddd306a7d5dca67090')
+            bad = cfg.replace('CONFIG_MTK_MT_WIFI=m', 'CONFIG_MTK_MT_WIFI=y').replace('CONFIG_MTK_UAPSD=y', '')
+            with self.assertRaisesRegex(ValueError, r'MTK_MT_WIFI:.*MTK_UAPSD:.*WED_UNEXPECTED:'):
+                x.check_driver_options(bad + 'CONFIG_WED_UNEXPECTED=y\n')
+            with self.assertRaisesRegex(ValueError, 'duplicate MT7981'):
+                x.check_driver_options(cfg + 'CONFIG_MTK_WLAN_SERVICE=y\n')
+
+    def test_ate_needs_wlan_service_and_reference_aspm_policy(self):
+        identity = ('CONFIG_TARGET_PROFILE="DEVICE_cmcc_xr30-emmc"\n'
+                    'CONFIG_TARGET_ARCH_PACKAGES="aarch64_cortex-a53"\n')
+        for profile in x.PROFILES:
+            for resolved in (False, True):
+                cfg = x.config(profile, LAN) + (identity if resolved else '')
+                for name in ('ATE_SUPPORT', 'WLAN_SERVICE', 'PCIE_ASPM_DYM_CTRL_SUPPORT'):
+                    key = 'CONFIG_MTK_' + name
+                    off, on = f'# {key} is not set', key + '=y'
+                    old = cfg.replace(off, on) if off in cfg else cfg.replace(on, off)
+                    with self.subTest(profile=profile, key=key, resolved=resolved):
+                        with self.assertRaisesRegex(ValueError, key):
+                            x.check_config(old, profile, LAN, resolved=resolved)
+                        with self.assertRaisesRegex(ValueError, name):
+                            x.check_driver_options(old)
+
+    def test_preflight_requires_every_fw4_default_off(self):
+        opts = ''.join(f"\toption {key} '0'\n" for key in ('fullcone', 'brcmfullcone', 'fullcone4', 'fullcone6'))
+        source_gate.check_fw4(opts)
+        for bad in (opts + opts, opts.replace('brcmfullcone', 'unknown'), opts.replace("'0'", "'1'", 1)):
+            with self.assertRaisesRegex(ValueError, 'firewall4'):
+                source_gate.check_fw4(bad)
+
+    def test_preflight_rejects_bad_archive_before_extraction(self):
+        with scratch() as d, patch.object(source_gate.subprocess, 'run') as run:
+            put(d, 'dl/' + source_gate.WIFI, 'truncated test file')
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                source_gate.check_sources(d, d)
+            run.assert_not_called()
+
+    def test_patch_replay_stops_on_first_failed_patch(self):
+        with scratch() as d, patch.object(source_gate.subprocess, 'run') as run, contextlib.redirect_stdout(io.StringIO()):
+            put(d, 'patches/002-second.patch', 'second')
+            put(d, 'patches/001-first.patch', 'first')
+            with self.assertRaisesRegex(ValueError, 'unexpected patch series'):
+                source_gate.replay(d / 'patches', d, 3)
+            run.assert_not_called()
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(ValueError, '001-first.patch'):
+                source_gate.replay(d / 'patches', d, 2)
+            self.assertEqual(run.call_count, 1)
+
+    def test_preflight_precedes_expensive_build(self):
+        build = (ROOT / 'scripts/build_2512.sh').read_text(encoding='utf-8')
+        self.assertEqual(re.findall(r'^stage (\w+) ', build, re.M),
+                         ['prepare', 'defconfig', 'verify', 'prereq', 'download', 'preflight', 'compile', 'inspect'])
+        self.assertIn('Hunk #[0-9]+ FAILED', build)
+        self.assertIn('Patch failed!', build)
+        self.assertNotIn('IGNORE_ERRORS', build)
+
     def test_keep_build_stage_separate_from_openwrt_profile(self):
         build = (ROOT / 'scripts/build_2512.sh').read_text(encoding='utf-8')
         self.assertLess(build.index('unset PROFILE'), build.index('python3 scripts/xr30_2512.py prepare'))

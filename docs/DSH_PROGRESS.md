@@ -159,3 +159,11 @@ Agent: DSH (baseline CI verified 2026-11-13)
 - `cd0ae80` [第六次运行](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52392242450/job/162059456354) 已通过 MAP 关联文件，基础版两个并行包报错，后两档跳过。证据 ZIP SHA-256 `d0f4a5129c89ad0e756879f699e37a88d442c874527b18c34db0baaf8437ec96`。
 - 在 firewall4 `b6e5157527d361f99ad52eaa6da273cb0f2dfd59` 上重现 `999-02` 的 `Hunk #1 FAILED at 6`：`999-01` 把 fullcone 默认设成 0，第二个补丁的上下文仍是 1。同步上下文后两个原始补丁依序应用通过，fullcone、brcmfullcone、fullcone4、fullcone6 实际均为 0。
 - `rt_profile.c:1613` 在独立的 `SNIFFER_RADIOTAP_SUPPORT` 默认开启时调用已移除的 `netif_rx_ni`。另两处调用受 `SNIFFER_SUPPORT` 控制。三档显式关闭这两个可选抓包路径；回放旧配置被拦截，仅关闭 Radiotap 后通过。未调整正常 AP、WHNAT 或分区策略。doctor、59 项单测、依赖脚本模拟测试通过。
+
+## 2026-12-29 · 七轮故障复盘与编译前检查
+- `03853b5` [第七次运行](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52406187108/job/162106631900) 仍停在 baseline，后两档跳过。证据 ZIP SHA-256 `46785a0143c8f23a388e4e0e4ef0c623586ecafd07aa7b4e2cc34a66c9ae75e8`。`mt_cmd.c:2520:46: error: implicit declaration of function 'GET_MAX_PATH'`。第六轮的 fw4 和 `netif_rx_ni` 报错未再出现。
+- 整体原因：精简驱动时只锁定部分功能，7.6.7.3 源码和配套补丁依赖的宏并未全部体现在 Kconfig 中。编译器先后遇到功率字段、路由表、信道类型、MAP R2 字段、旧内核 API、ATE 头文件六处问题。第二轮下载慢主动取消、第六轮 fw4 补丁上下文冲突是独立问题。高两档均未开始，不能归因于它们的插件或设备本身。
+- 第七轮实际 `MTK_ATE_SUPPORT=y`、`MTK_WLAN_SERVICE` 未选，是上游的两个独立默认值。前者编入 `mt_cmd.c` 中的调用；后者才使 `rt_config.h` 引入 `agent.h` → `service_test.h` → `operation.h` → `net_adaption.h:158` 的宏和对应的头文件搜索路径。按同版参考同时选择二者，不伪造宏、不关闭编译器错误。
+- 与 `shiyu1314/openwrt-rax3000m@b3511f2a8cad786cf397b1dd553e1bb08f7a4384` 的驱动子集逐项比对：相对第七轮的 87 项增加 10 项、关闭动态 PCIe ASPM，得到 96 项，按行排序无尾换行的 SHA-256 `68298355cd0618cdccbed6cf8017f187928b3d087f09ebddd306a7d5dca67090`。只有 WLAN_SERVICE 是本次缺少宏的直接修复；其余用于保持同版组合。未引入参考项目的多设备设置、用户脚本或默认登录设置。首启双频和通用 WPS 按键仍禁用。
+- 编译前检查 22 个上游文件指纹；defconfig 与编译后均比对整组驱动配置。下载后在临时目录校验两份源包并依次回放 73 个无线补丁和 2 个 fw4 补丁，检查四个 FullCone 开关。保留阶段、错误摘要及有界日志尾部。
+- 本地 doctor、65 项单测、Shell 语法与依赖安装模拟、忽略历史 CRLF 的空白检查通过。Windows 以 Python/Node 代替 GNU tar 解压，按真实顺序用 `patch -f -p1` 回放 75 个补丁通过。六份失败的 `selected-config.txt` 均被新检查拦截。上述检查不代替 Linux 实编、镜像验收或实机启动。旧满速归档哈希仍为 `f4beae1c7af731d4256300ba951ece95dd97994afbb00ab5f0b29b8cc8ea2191`。

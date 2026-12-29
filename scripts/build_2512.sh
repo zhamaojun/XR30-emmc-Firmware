@@ -8,7 +8,7 @@ case "${BUNDLE_CORE:-false}" in true|false) ;; *) exit 2 ;; esac
 [[ $(uname -s) == Linux && $EUID != 0 && $PWD != *' '* ]] || {
     echo 'Use an unprivileged Linux build directory without spaces.' >&2; exit 2;
 }
-for cmd in curl git python3 make gcc g++ gawk rsync unsquashfs; do command -v "$cmd"; done
+for cmd in curl git python3 make gcc g++ gawk rsync unsquashfs patch tar xz zstd; do command -v "$cmd"; done
 mkdir work  # never reuse .config, a source tree, downloads or output from another profile
 src=$PWD/work/openwrt
 ev=$PWD/work/evidence
@@ -24,19 +24,31 @@ if [[ -n ${GITHUB_RUN_ID:-} ]]; then
     printf '%s/%s/actions/runs/%s/attempts/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" \
         "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$ev/run-url.txt"
 fi
-python3 scripts/xr30_2512.py prepare "${args[@]}"
+stage() {
+    local name=$1 log="work/$1.log" rc
+    shift
+    case "$name" in defconfig|preflight) log="$ev/$name.log" ;; esac
+    echo "== XR30: $name =="
+    echo "$name" >> "$ev/stages.txt"
+    "$@" 2>&1 | tee "$log" || {
+        rc=$?
+        printf 'failed: %s (exit %d)\n' "$name" "$rc" | tee -a "$ev/stages.txt"
+        # Keep parallel compiler AND patch errors, including the actual failed hunk.
+        LC_ALL=C grep -aEm 40 ':[0-9]+(:[0-9]+)?: (fatal )?error:|^ *ERROR: |^Hunk #[0-9]+ FAILED|^Patch failed!|^.*FAILED -- saving rejects|: undefined reference to |^collect2: error:|^fatal: |^curl: |^ERROR\[|No space left on device' \
+            "$log" | cut -c1-1024 | tee "$ev/first-errors.txt" || true
+        tail -n 120 "$log" | cut -c1-1024 > "$ev/build-tail.txt"
+        exit "$rc"
+    }
+}
+stage prepare python3 scripts/xr30_2512.py prepare "${args[@]}"
 git -C "$src" diff --stat > "$ev/patch-stat.txt"
-make -C "$src" defconfig 2>&1 | tee "$ev/defconfig.log"
-python3 scripts/xr30_2512.py verify "${args[@]}"
-make -C "$src" prereq V=s
-make -C "$src" -j4 download V=s
+stage defconfig make -C "$src" defconfig
+stage verify python3 scripts/xr30_2512.py verify "${args[@]}"
+stage prereq make -C "$src" prereq V=s
+stage download make -C "$src" -j4 download V=s
+stage preflight python3 scripts/preflight_2512.py "$src"
 jobs=$(nproc)
 if ((jobs > 4)); then jobs=4; fi
-make -C "$src" -j"$jobs" V=s world 2>&1 | tee work/compile.log || {
-    # Ignore echoed recipes and non-fatal host tool cleanups. Save context even if no diagnostic matches.
-    LC_ALL=C grep -aEm 30 ':[0-9]+(:[0-9]+)?: (fatal )?error:|^ *ERROR: |: undefined reference to |^collect2: error:|No space left on device' \
-        work/compile.log | cut -c1-1024 | tee "$ev/first-errors.txt" || true
-    tail -n 120 work/compile.log | cut -c1-1024 > "$ev/build-tail.txt"
-    exit 1
-}
-python3 scripts/inspect_2512.py "${args[@]}"
+stage compile make -C "$src" -j"$jobs" V=s world
+stage inspect python3 scripts/inspect_2512.py "${args[@]}"
+echo 'passed' >> "$ev/stages.txt"

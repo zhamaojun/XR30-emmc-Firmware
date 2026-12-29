@@ -14,7 +14,7 @@ required = [
     '.github/workflows/build-xr30-custom.yml',
     '.github/workflows/build-xr30-2512.yml', 'configs/xr30-2512-mtk.config',
     'scripts/build_2512.sh', 'scripts/xr30_2512.py', 'scripts/xr30_image.py',
-    'scripts/inspect_2512.py', 'tests/test_xr30_2512.py', 'docs/XR30_2512.md',
+    'scripts/inspect_2512.py', 'scripts/preflight_2512.py', 'tests/test_xr30_2512.py', 'docs/XR30_2512.md',
     'scripts/configure.py', 'scripts/custom_prepare.sh', 'scripts/patch_led.py',
     'scripts/patch_xr30_target.py',
     'scripts/firmware_preflight.py', 'scripts/verify_images.py',
@@ -93,7 +93,7 @@ if port.is_file():
     if re.search(r'(?m)^\s*(?:push|pull_request(?:_target)?|schedule):|contents: write|@(?:main|master)\b', y):
         errors.append('25.12.7 must remain manual, read-only and pinned')
 
-for name in ['scripts/xr30_2512.py', 'scripts/xr30_image.py', 'scripts/inspect_2512.py',
+for name in ['scripts/xr30_2512.py', 'scripts/xr30_image.py', 'scripts/inspect_2512.py', 'scripts/preflight_2512.py',
              'scripts/configure.py', 'scripts/patch_led.py', 'scripts/patch_xr30_target.py',
              'scripts/firmware_preflight.py', 'scripts/verify_images.py']:
     p=root/name

@@ -91,6 +91,10 @@ RADIO_FW = {
 }
 # Includes first-match eMMC dispatch, LAN1-3/eth1, and the unchanged board GPIOs.
 AUDITED = {
+    'package/mtk/drivers/mt_wifi/Makefile': '2dbbc55ad35ded8e50e73b456ed8289dd668fb272d68f22391f543cac6c2acf6',
+    'package/mtk/drivers/mt_wifi/config.in': '4b7fe6a0c3d5c5169aaafb1111f40f15f9d1e47bf43aed3d68fde8bbf8ec0d9c',
+    FW_PATCH: '26c12cabe4825cf426ea6957911794571047e684f37a45044800cffef28dd60a',
+    FW_BCM_PATCH: 'e85f8dd420e8b49c889651977e920d2644438254480850461f08a3e6ce41af8a',
     DTS: '60b6d5226cfd6752b30d720e292576748732038aa88ed4e68230255139604472',
     DTS.replace('-emmc.dts', '.dtsi'): '3978f421d4acd6baba42d0673e5e177cb6d22605de7e7ccaa11961151665d4eb',
     BOARD_FILES + PLATFORM: '545c283126237a0fc526cac6e9d88bcf423bb3fd6f4b9da2bed4b01d4fa5588e',
@@ -140,8 +144,12 @@ def forbidden(profile):
     return EXCLUDE | ((PERF | EXTRA) - PROFILES[profile])
 
 
+def driver_fragment():
+    return (REPO / 'configs/xr30-2512-mtk.config').read_text(encoding='utf-8')
+
+
 def config(profile, lan):
-    driver = (REPO / 'configs/xr30-2512-mtk.config').read_text(encoding='utf-8')
+    driver = driver_fragment()
     lines = [f'CONFIG_{k}={v}' for k, v in options(lan).items()]
     lines += ['# CONFIG_TARGET_MULTI_PROFILE is not set', '# CONFIG_TARGET_ROOTFS_EXT4FS is not set',
               '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set', driver]
@@ -156,6 +164,20 @@ def check_packages(enabled, profile):
     wrong = sorted((forbidden(profile) & enabled) | {
         p for p in enabled if re.fullmatch(r'libustream-(?:wolfssl|mbedtls)\d+', p)})
     require(not missing and not wrong, f'{profile}: missing={missing}, forbidden={wrong}')
+
+
+def check_driver_options(text):
+    """Compare the entire resolved MT7981 feature set, not just past compiler errors."""
+    # Match active options exactly. Kconfig can omit disabled hidden children.
+    pattern = r'^CONFIG_((?:MTK|CONNINFRA|WARP|WED)_\w+|first_card\w*)=(.+)$'
+    expected = dict(re.findall(pattern, driver_fragment(), re.M))
+    assignments = re.findall(pattern, text, re.M)
+    actual = dict(assignments)
+    require(len(assignments) == len(actual), 'duplicate MT7981 option')
+    drift = [f'{k}: expected {expected.get(k)}, got {actual.get(k)}'
+             for k in sorted(actual.keys() | expected.keys()) if actual.get(k) != expected.get(k)]
+    require(not drift, 'MT7981 resolved option drift: ' + '; '.join(drift))
+    return actual
 
 
 def check_config(text, profile, lan, *, resolved=False):
@@ -179,6 +201,7 @@ def check_config(text, profile, lan, *, resolved=False):
                     MTK_CONNINFRA_APSOC_MT7981='y', MTK_MT_WIFI_DRIVER_VERSION_7673='y',
                     MTK_MT_WIFI_MT7981_20261117='y', MTK_WIFI_FW_BIN_LOAD='y',
                     MTK_WIFI_EAP_FEATURE='y', MTK_MGMT_TXPWR_CTRL='y',
+                    MTK_ATE_SUPPORT='y', MTK_WLAN_SERVICE='y',
                     MTK_MAP_SUPPORT='y', MTK_INTERWORKING='y', MTK_DOT11K_RRM_SUPPORT='y',
                     MTK_MAP_R2_VER_SUPPORT='y', MTK_MAP_R3_VER_SUPPORT='y',
                     MTK_DOT11R_FT_SUPPORT='y', MTK_WNM_SUPPORT='y', MTK_OFFCHANNEL_SCAN_FEATURE='y',
@@ -192,7 +215,7 @@ def check_config(text, profile, lan, *, resolved=False):
     # Radiotap defaults to y even when the separate sniffer switch is off.
     disabled = set(re.findall(r'^# CONFIG_(\S+) is not set$', text, re.M))
     for key in ('MTK_PRE_CAL_TRX_SET1_SUPPORT', 'MTK_PRE_CAL_TRX_SET2_SUPPORT', 'MTK_RLM_CAL_CACHE_SUPPORT',
-                'MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT'):
+                'MTK_SNIFFER_SUPPORT', 'MTK_SNIFFER_RADIOTAP_SUPPORT', 'MTK_PCIE_ASPM_DYM_CTRL_SUPPORT'):
         require(key in disabled and key not in flags, f'CONFIG_{key}: expected explicit disable')
     check_packages({k[8:] for k, v in flags.items() if k.startswith('PACKAGE_') and v == 'y'}, profile)
 
@@ -410,7 +433,11 @@ if __name__ == '__main__':
         if args.mode == 'prepare':
             prepare(args.root, args.profile, args.lan, args.bundle_core)
         else:
-            check_config((args.root / '.config').read_text(), args.profile, args.lan, resolved=True)
+            selected = (args.root / '.config').read_text()
+            active = check_driver_options(selected)
+            check_config(selected, args.profile, args.lan, resolved=True)
+            (args.root.parent / 'evidence/driver-options.json').write_text(
+                json.dumps(active, indent=2, sort_keys=True) + '\n')
             print(f'{args.profile}: target, package selections, LAN, MT7981 options OK (Kconfig only)')
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         sys.exit(f'ERROR: {exc}')
