@@ -607,24 +607,118 @@ class ArchiveChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 image.check_board(image.fdt(fdt(tree)), image.NATIVE, filogic=True)
 
+
+# Synthetic only: a passing fixture does not assert anything about the running device.
+AUDIT_V2 = '''XR30_AUDIT_VERSION|2
+XR30_READONLY|YES
+XR30_BOARD|cmcc,xr30-emmc
+XR30_MODEL|Synthetic XR30
+XR30_BOOTARGS|root=PARTLABEL=rootfs
+XR30_PARTITIONS_BEGIN
+XR30_PART|u-boot-env|mmcblk0p1|524288|8192
+XR30_PART|factory|mmcblk0p2|2097152|9216
+XR30_PART|fip|mmcblk0p3|2097152|13312
+XR30_PART|kernel|mmcblk0p4|33554432|17408
+XR30_PART|rootfs|mmcblk0p5|2097152000|82944
+XR30_PART||mmcblk0p6|59187920896|4179968
+XR30_PARTITIONS_END
+XR30_MMC_DEVICES_BEGIN
+XR30_MMC|mmcblk0|61329113088
+XR30_MMC|mmcblk0boot0|4194304
+XR30_MMC|mmcblk0boot1|4194304
+XR30_MMC_DEVICES_END
+XR30_BOOTENV|dual_boot.current_slot|0
+XR30_MOUNT|/dev/mmcblk0p5|/rom|squashfs
+XR30_MOUNT|/dev/loop0|/overlay|f2fs
+XR30_MOUNT|overlayfs:/overlay|/|overlay
+XR30_P6_MOUNT|NO
+XR30_SYSUPGRADE|FOUND
+XR30_AUDIT_COMPLETE|YES
+'''
+
+
+class DevicePreflightChecks(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = stack.enter_context(scratch())
+        self.archive = self.root / 'sample'
+        self.archive.write_bytes(fake_archive())
+        self.digest = sizes.sha256(self.archive)
+
+    def check(self, text, *, digest=True):
+        audit = put(self.root, 'audit', text)
+        argv = ['preflight', '--image', str(self.archive), '--target', image.NATIVE, '--audit', str(audit)]
+        if digest is not None:
+            argv.extend(['--expected-sha256', self.digest if digest is True else digest])
+        self.output = io.StringIO()
+        with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(self.output):
+            return preflight.main()
+
+    def variants(self, replacements, *, malformed=False):
+        for old, new in replacements:
+            with self.subTest(field=old, replacement=new):
+                self.assertEqual(AUDIT_V2.count(old), 1)
+                text = AUDIT_V2.replace(old, new)
+                if malformed:
+                    with self.assertRaises(ValueError):
+                        self.check(text)
+                else:
+                    self.assertEqual(self.check(text), 2)
+                    self.assertNotIn('CHECKS PASSED', self.output.getvalue())
+
     def test_preflight_preserves_board_boundary(self):
-        audit = ('XR30_BOARD|cmcc,xr30-emmc\nXR30_BOOTARGS|root=PARTLABEL=rootfs rootwait\n'
-                 'XR30_PART|kernel|mmcblk0p4|33554432\nXR30_PART|rootfs|mmcblk0p5|2097152000\n'
-                 'XR30_PART||mmcblk0p6|59187920896\nXR30_AUDIT_COMPLETE|YES\n')
-        with scratch() as d:
-            (d / 'sample').write_bytes(fake_archive())
-            argv = ['preflight', '--image', str(d / 'sample'), '--target', image.NATIVE, '--audit', str(d / 'audit')]
-            with patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
-                put(d, 'audit', audit)
-                self.assertEqual(preflight.main(), 0)
-                for bad in [audit.replace(image.NATIVE, image.LEGACY), audit.replace('mmcblk0p5', 'mmcblk0p7'),
-                            audit.replace('2097152000', '2147483648'), audit.replace('PARTLABEL=rootfs', 'wrong'),
-                            audit.replace('PART||', 'PART|production|'), audit.replace('PART||', 'PART|kernel|')]:
-                    put(d, 'audit', bad)
-                    self.assertEqual(preflight.main(), 2)
-                put(d, 'audit', audit.replace('COMPLETE|YES', 'COMPLETE|NO'))
-                with self.assertRaises(ValueError):
-                    preflight.main()
+        self.assertEqual(self.check(AUDIT_V2), 0)
+        self.assertIn('NOT FLASH APPROVAL', self.output.getvalue())
+        self.variants([(image.NATIVE, image.LEGACY), ('PARTLABEL=rootfs', 'wrong'),
+                       ('PARTLABEL=rootfs', 'PARTLABEL=rootfs root=OTHER'), ('2097152000', '2147483648'),
+                       ('PART||', 'PART|production|'), ('PART||', 'PART|kernel|'),
+                       ('mmcblk0p5|2097152000', 'mmcblk0p7|2097152000')])
+
+    def test_preflight_audit_framing(self):
+        self.variants([('XR30_AUDIT_VERSION|2\nXR30_READONLY|YES\n', ''), ('VERSION|2', 'VERSION|99'),
+                       ('READONLY|YES', 'READONLY|NO'), ('XR30_PARTITIONS_END\n', ''),
+                       (image.NATIVE, image.NATIVE + '|extra'), ('XR30_PARTITIONS_BEGIN\n', ''),
+                       ('XR30_MMC_DEVICES_BEGIN\n', ''), ('XR30_MMC_DEVICES_END\n', ''),
+                       ('XR30_BOARD|', 'XR30_BOARD|other\nXR30_BOARD|'),
+                       ('XR30_SYSUPGRADE|FOUND\n', ''), ('COMPLETE|YES', 'COMPLETE|NO'),
+                       ('COMPLETE|YES', 'COMPLETE|YES\ntrailing data')], malformed=True)
+
+    def test_preflight_slot_evidence(self):
+        slot = 'XR30_BOOTENV|dual_boot.current_slot|0\n'
+        self.variants([(slot, slot.replace('|0', '|1') + slot), (slot, slot * 2)], malformed=True)
+        self.variants([(slot, ''), (slot, slot + 'XR30_BOOTENV|boot_part|0\n'),
+                       (slot, slot + 'XR30_BOOTENV|bootconf|UNKNOWN\n'),
+                       *[('current_slot|0', 'current_slot|' + n) for n in ('1', '2', 'UNKNOWN', '')]])
+
+    def test_preflight_partition_identity_and_geometry(self):
+        self.variants([('mmcblk0p6|', 'mmcblk0p5|'), ('mmcblk0boot1', 'mmcblk0boot0'),
+                       ('|4179968', ''), ('|8192', '|-1'), ('|33554432', '|0')], malformed=True)
+        self.variants([('XR30_PART||mmcblk0p6|59187920896|4179968\n', ''), ('|4179968', '|4178943'),
+                       ('|17408', '|17409'), ('|82944', '|82943'), ('|59187920896', '|59187920895'),
+                       ('|factory|', '|other|'), ('61329113088', '61329112576'),
+                       ('XR30_MMC|mmcblk0boot0|4194304\n', ''), ('boot1|4194304', 'boot1|8192')])
+
+    def test_preflight_mounts_and_upgrade(self):
+        rom = 'XR30_MOUNT|/dev/mmcblk0p5|/rom|squashfs\n'
+        self.variants([(rom, rom * 2), ('XR30_P6_MOUNT|NO\n', '')], malformed=True)
+        self.variants([(rom, ''), ('mmcblk0p5|/rom', 'mmcblk0p6|/rom'), ('/rom|squashfs', '/rom|ext4'),
+                       ('P6_MOUNT|NO', 'P6_MOUNT|YES'), ('P6_MOUNT|NO', 'P6_MOUNT|UNKNOWN'),
+                       ('/dev/loop0', '/dev/mmcblk0p6'), ('SYSUPGRADE|FOUND', 'SYSUPGRADE|MISSING')])
+
+    def test_preflight_v1_is_diagnostic_only(self):
+        old = re.sub(r'(?m)^(XR30_PART\|.*)\|[0-9]+$', r'\1', AUDIT_V2.replace('VERSION|2', 'VERSION|1'))
+        old = old.replace('XR30_P6_MOUNT|NO\n', '').replace('rootfs\n', 'rootfs rootwait\nXR30_DISTRO|Test|1\n')
+        self.assertEqual(self.check(old), 2)
+        self.assertIn('v1 lacks start sectors', self.output.getvalue())
+
+    def test_preflight_requires_independent_identity(self):
+        self.assertEqual(self.check(AUDIT_V2, digest=self.digest.upper()), 0)
+        for digest in (None, self.digest[:16], 'g' * 64, '0' * 64):
+            self.assertEqual(self.check(AUDIT_V2, digest=digest), 2)
+        self.archive.write_bytes(append_block(fake_archive(), 0, b'other-archive'))
+        self.assertEqual(self.check(AUDIT_V2), 2)
+        self.assertIn('does not match', self.output.getvalue())
 
 
 if __name__ == '__main__':

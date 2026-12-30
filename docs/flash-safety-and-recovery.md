@@ -1,6 +1,6 @@
 # XR30 eMMC：现有自定义 U-Boot 设备的升级前检查、备份与恢复（安全版）
 
-**适用范围**：设备已安装第三方系统和自定义 U-Boot，但具体启动槽位、eMMC GPT 分区布局尚未知晓。本文没有自动刷机或分区修改动作。需要手工确认当前固件的实际 `board_name`、启动链及分区大小以后，才可确认镜像兼容性。
+**适用范围**：已安装第三方系统和自定义 U-Boot 的 XR30 eMMC。下文保留 21.02 的历史分析和备份示例，不是新版安装步骤。当前 `main` 构建的是 [OpenWrt 25.12.7 原生 XR30 镜像](XR30_2512.md)，请先看[验收清单](XR30_2512.md#验收清单)。只读记录和镜像检查不能替代对当前启动链、升级脚本及恢复通道的人工确认。
 
 ## 关键结论（2026-11 核查 hanwckf openwrt-21.02）
 
@@ -19,7 +19,7 @@ sh /tmp/router_audit_readonly.sh > /tmp/xr30-audit.txt
 cat /tmp/xr30-audit.txt
 ```
 
-脚本只读取：设备识别、Linux 启动参数、eMMC `mmcblk0`、硬件 boot0/boot1 容量、`PARTLABEL` 与各分区大小、部分不涉及密码的 U-Boot 槽位变量和挂载点。**不调用 `dd of=`、`fw_setenv`、`mkfs`、`sgdisk`、`parted` 或升级命令。**
+v2 脚本输出板名和型号、筛选后的启动根、eMMC `mmcblk0` 与两个硬件 boot 区容量、各分区标签/设备/字节数/起始扇区、槽位摘要、系统挂载、当前命名空间的 p6 直接挂载状态和升级程序是否存在。它不输出完整启动参数或环境变量，也不证明 loop 的底层设备。**不调用 `dd of=`、`fw_setenv`、`mkfs`、`sgdisk`、`parted` 或升级命令。** 设备访问须先另行获准。
 
 请保存审计结果到自己的电脑。公开分享之前检查输出是否包含 MAC、序列号等个人设备标识。不要分享完整 `fw_printenv` 输出、Wi-Fi 密码、VPN 密钥或带证书的配置。
 
@@ -27,8 +27,8 @@ cat /tmp/xr30-audit.txt
 
 | 发现 | 结论 |
 |---|---|
-| `board_name=cmcc,rax3000m-emmc`、GPT 有 `kernel/rootfs` 且启动走 rootfs | 可继续验证 Star-Song 旧目标的镜像 **但仍需查容量和 U-Boot** |
-| `board_name=cmcc,xr30-emmc` | 旧 Star-Song 目标元数据不匹配；应另起原生 XR30 编译配置（26MHz）并验证 |
+| `board_name=cmcc,rax3000m-emmc`、GPT 有 `kernel/rootfs` 且启动走 rootfs | 与新版原生 XR30 目标不匹配，停止升级。旧目标也需单独查容量和 U-Boot |
+| `board_name=cmcc,xr30-emmc` | 旧 Star-Song 目标元数据不匹配；可继续核对原生 XR30（26 MHz）镜像、分区及实际启动链 |
 | GPT 只有 `production`，缺 `kernel/rootfs` | 不能直接套用这份 eMMC sysupgrade TAR |
 | GPT 同时有 `kernel/rootfs` 与 `production`，当前 `dual_boot.current_slot=1` | 先核实活动 FIT 槽；不能以升级旧系统的方式更新活动 FIT 固件 |
 | `rootfs` 或 `kernel` 分区装不下新固件 | **禁止写入**；不要为了硬刷而 `-F` |
@@ -80,16 +80,19 @@ ls -lh boot0.bin boot1.bin emmc-userdata-full.img SHA256SUMS.txt
 
 ## 第 3 步：对自己编译的镜像做离线预检
 
-以下命令仅示范早期 RAX3000M 兼容目标。后续 21.02 满速版使用 `mediatek/mt7981` 的原生 XR30；[25.12.7](XR30_2512.md) 使用 `mediatek/filogic` 的原生 XR30，取 `offline-review` 工件。将已有的设备审计文本和对应镜像放在电脑上（Windows 可用 WSL/Python 运行）：
+以下示例针对 [25.12.7](XR30_2512.md) 的 `mediatek/filogic` 原生 XR30 目标。使用近期 v2 审计文本、对应 `offline-review` 工件解压后的镜像和独立记录的镜像摘要，在电脑上运行。`EXPECTED_SHA256` 必须与所选运行号、档位和尝试次数一致。
 
 ```bash
 python3 scripts/firmware_preflight.py \
   --audit xr30-audit.txt \
-  --image immortalwrt-mediatek-mt7981-cmcc_rax3000m-emmc-squashfs-sysupgrade.bin \
-  --target cmcc,rax3000m-emmc
+  --image openwrt-mediatek-filogic-cmcc_xr30-emmc-squashfs-sysupgrade.bin \
+  --target cmcc,xr30-emmc \
+  --expected-sha256 "${EXPECTED_SHA256:?请先指定该归档独立记录的 SHA-256}"
 ```
 
-原生目标使用 `--target cmcc,xr30-emmc`。预检按 fwtool、TAR、CONTROL、FIT 和 DTB 判断，不依赖文件名。要求设备板名匹配、从 `PARTLABEL=rootfs` 启动，且 p4/p5 为 32/2000 MiB；保留 1/8 MiB 余量。出现 `production`、`kernel2`、`rootfs2` 或槽位 1 时停止。它**不验证签名真实性、U-Boot 可引导性或驱动运行**。
+早期 RAX3000M 兼容镜像使用 `--target cmcc,rax3000m-emmc`，后续 21.02 满速版与 25.12.7 均使用原生 `--target cmcc,xr30-emmc`。不能通过切换参数绕过板名检查，也不要从待测文件现算摘要再回填。
+
+预检按 fwtool、TAR、CONTROL、FIT 和 DTB 判断，不依赖文件名。要求当前板名匹配、唯一 `root=PARTLABEL=rootfs`、p1 至 p6 符合[历史布局](verified-device-layout.md)、p5 直接挂载 `/rom`、根为 overlay、`/overlay` 为 F2FS loop，且无 p6 直接挂载。p4/p5 分别为 32 MiB 和 2000 MiB，各预留 1 MiB 和 8 MiB。槽位须明确为唯一的 0；无值、其他值或存在 `boot_part`、`bootconf` 时停下复核。旧版记录、缺摘要或不符时退出码为 2，不要将推测值写进审计。通过也**不验证签名真实性、U-Boot 可引导性、loop 来源或驱动运行**。
 
 下一步在路由器**只做校验**（仍不刷入）：
 
