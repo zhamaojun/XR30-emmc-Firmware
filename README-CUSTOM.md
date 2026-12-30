@@ -1,6 +1,6 @@
-# RAX3000Z 增强版 XR30 eMMC — GitHub Actions 定制叠加包（实验性）
+# XR30 eMMC · ImmortalWrt 21.02 历史构建说明
 
-> 本项目自 2026-11-13 起由仓库所有者**独立维护**，历史致谢 Star-Song/Actions-rax3000z-emmc（已停更）。本页说明保留的 **21.02 回退线**（hanwckf `740103d`，Linux 5.4，21.02 官方已 EOL）。新开发线见 [OpenWrt 25.12.7](docs/XR30_2512.md)。构建和离线检查不操作设备，也不证明 U-Boot 可引导。
+> **本页仅供 21.02 历史版本回溯。** 原 `main` 的[源码快照](https://github.com/zhamaojun/XR30-emmc-Firmware/tree/backup/immortalwrt-21.02)基于 hanwckf `740103d`、Linux 5.4，21.02 已停止官方维护。当前主线为 [OpenWrt 25.12.7](README.md)，请使用[新版构建入口](README.md#手动构建)。两条线的配置、插件和内核模块不能混用。
 
 ## 使用方式
 
@@ -59,7 +59,7 @@
 - OpenClash：<https://github.com/vernesong/OpenClash>
 - iStore：<https://github.com/linkease/istore>
 - SmartDNS：<https://github.com/pymumu/smartdns>
-- 设备验证详见 `docs/testing.md`。
+- 21.02 的历史构建及验收依据见[旧版报告](docs/PREFLASH_REPORT.md)。
 
 ## 重要：已经刷自定义 U-Boot 的路由器不要直接刷本项目镜像
 

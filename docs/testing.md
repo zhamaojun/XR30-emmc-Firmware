@@ -1,18 +1,19 @@
 # RAX3000Z XR30 eMMC 固件验证与性能测试
 
-适用范围：[方案 A · OpenWrt 25.12.7](XR30_2512.md)。第九轮三档已完成离线验收，不含 2026-12-30 的七项本地优化。下列实机项目是待验证清单，不是已测数据或刷机许可。21.02 旧归档不套用本页默认值。
+适用范围：[OpenWrt 25.12.7 主线](XR30_2512.md)。[第十轮构建](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52574505963)三档均已完成离线验收，七项优化已在 full 镜像中核对。下列实机项目是待验证清单，不是已测数据或刷机许可。21.02 旧归档不套用本页默认值。
 
 ## 上机前必须核对
 
-- 确认设备真的是 **RAX3000Z 增强版 / XR30 / eMMC**，不是 XR30 NAND 或 RAX3000M NAND。
-- 设备目前使用的 U-Boot、eMMC 分区布局和现有系统；镜像的 sysupgrade 目标布局必须完全匹配。
+- 确认实物为 **RAX3000Z 增强版 XR30 eMMC**，不是 NAND 版。旧固件曾启动或恢复成功，不能证明这份镜像能启动。
+- 核实当前 U-Boot、eMMC 分区布局和现有系统；镜像的 sysupgrade 目标布局必须完全匹配。
 - 备份设备出厂数据、eMMC 分区表、校准信息及可恢复通道。禁止拿他人的 EEPROM 覆盖原机。
-- 首次构建仅供检查，不要直接刷机；有条件优先从恢复环境测试。
+- 早期系统 `cmcc,rax3000m-emmc` 与新镜像 `cmcc,xr30-emmc` 不互认。核对近期只读记录：当前板名、唯一启动根、p1–p6 起止 LBA 与容量、槽位、`/rom` 和 overlay 来源、p6 挂载状态。证据不足或矛盾就停，不强刷。
+- 三档同名，按运行号和档位核对[第十轮镜像摘要](XR30_2512.md#第十轮镜像)。按[预检示例](XR30_2512.md#验收清单)指定独立预期摘要，旧 v1 和缺证记录不能放行。返回 0 也不证明设备记录真实或引导兼容。按 TAR 内 kernel 和 root 分别核算 p4、p5。
 - 不附带刷入 GPT / BL2 / FIP 的 `dd` 命令，确认布局之前不得执行危险刷机操作。
 
 ## GitHub Actions 验证顺序
 
-1. `baseline`：锁定 `shiyu1314/openwrt-source` 与各 feed，验证原生 XR30、26 MHz eMMC、MTK 无线、HNAT、BBR、eQoS 预设和 LuCI。第九轮实装 182 包。
+1. `baseline`：锁定 `shiyu1314/openwrt-source` 与各 feed，验证原生 XR30、26 MHz eMMC、MTK 无线、HNAT、BBR、eQoS 预设和 LuCI。第十轮实装 182 包。
 2. `performance`：增加 OpenClash（本轮不含 Mihomo）、SmartDNS、WireGuard、WOL、UPnP、SQM/CAKE 和 vnStat2。实装 256 包。
 3. `full`：增加 iStore、AdGuard Home、Tailscale、DiskMan、ttyd、Watchcat 和 nlbwmon 等。实装 339 包，不含 Docker。
 4. 每档独立保留来源 SHA、配置、驱动选项、安装清单、CI 日志链接、镜像报告和校验和。逐档核对 APK 与内核 ABI，不跨档混装模块。优化版高两档另查 `application-shas.json` 和 `application_sha256`，核对 OpenClash、vnStat2、LuCI 入口和服务链接。第九轮没有这两个新证据项。
@@ -30,7 +31,7 @@
 - 统计：第九轮 vnStat2 需先选择实际接口；优化版新装预选 `eth1`。nlbwmon 默认数据库在临时目录，分别验证计数与重启后的保留情况。不要以空图判定缺包。
 - IPv4 NAT：先确认公网/CGNAT 情况和上游 NAT 层数；UPnP 的外网映射不等于自动获得公网 IPv4。
 
-## 七项优化专项验收（待新镜像、另获实机授权后）
+## 七项优化专项验收（镜像已核对，实机另行授权）
 
 1. 新装、保留配置分别记录。干净关闭时，WAN 未就绪和已就绪两种情况下，核对开机日志、dnsmasq 进程、解析策略及定时任务，确认未由 OpenClash 触发清理。真实停用和有恢复标志时仍应清理，不用“关闭时从不重启”作判断标准。
 2. 有合规核心与配置后，对照启用前、运行中、停用后的首个 dnsmasq 的单值/列表上游、`noresolv`、`resolvfile`、`localuse`、缓存、AAAA 和第二实例。核对 WAN 空文件、指定服务器、分域留空、普通与快速启动缺 DNS、运行中切换 `respect-rules`；缺必填项应有提示且不补公网地址。手动重启不改解析策略。区分订阅明确指定和程序隐式回退。

@@ -1,71 +1,94 @@
-**闭源驱动** | [开源驱动](README_mainline.md)
+# XR30 eMMC Firmware
 
-> **XR30 eMMC 独立维护版**：新版见 [OpenWrt 25.12.7 开发与验收](docs/XR30_2512.md)（方案 A，待实际构建）；保留 [ImmortalWrt 21.02 工作流](.github/workflows/build-xr30-custom.yml)及[历史报告](docs/PREFLASH_REPORT.md)。两条定制线均使用原机校准、26 MHz，不采用下方原项目的 EEPROM、改盘或发布步骤。
->
-> **XR30 定制版管理地址：** 三档新构建默认使用 `http://192.168.88.1`，可在构建时填写 `lan_ip` 覆盖。保留旧网络配置时仍使用原地址。此设置与 U-Boot 管理地址无关。
+中国移动 **RAX3000Z 增强版（XR30 eMMC）** 的 OpenWrt 25.12.7 定制固件构建项目。我们以有线游戏和远程访问为主要场景，默认保留硬件转发能力，不预设宽带限速。代理、DNS 过滤和队列管理按需启用，便于逐项排查网络问题。
 
-# Actions-rax3000z-emmc
-使用 GitHub Actions 在线编译定制 CMCC RAX3000Z eMMC version （RAX3000Z增强版-XR30）的 immortalwrt-mt798x 固件
+[手动构建](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/workflows/build-xr30-2512.yml) · [优化版构建记录](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52574505963) · [开发与验收](docs/XR30_2512.md) · [实机测试清单](docs/testing.md) · [21.02 源码备份](https://github.com/zhamaojun/XR30-emmc-Firmware/tree/backup/immortalwrt-21.02)
 
-## 固件特性
-使用 [hanwckf](https://github.com/hanwckf) 大佬的 [immortalwrt-mt798x](https://github.com/hanwckf/immortalwrt-mt798x) 项目仓库，'openwrt-21.02' 分支源码编译，无线使用 mtwifi 原厂无线驱动，内核版本 5.4.x
+> [!IMPORTANT]
+> **三档均已编译并通过离线检查，尚未验证实机启动、无线、吞吐和满载延迟。** 仅面向原生板名 `cmcc,xr30-emmc` 的 eMMC 目标，不适用于 NAND 版。早期系统可能报告 `cmcc,rax3000m-emmc`，两者不互认。板名、引导或分区不符时请停止，不要强制升级。
 
-项目详情：[immortalwrt-mt798x项目介绍](https://cmi.hanwckf.top/p/immortalwrt-mt798x)
+## 选择版本
 
-加入由 [1715173329 天灵](https://github.com/1715173329) 使用 js 重写，[237大佬](https://www.right.com.cn/forum/?364126) 适配硬件 QoS 的 [luci-app-eqos-mtk](https://github.com/padavanonly/immortalwrt-mt798x/commit/7c8019ce4bcb1a79c01c517b62e49f059ca70049)
+三档共用同一套硬件和网络默认值。按功能选择即可，`performance` 和 `full` 不代表实测速度更快。
 
-## 使用说明
-在 Actions 选择该工作流手动点击 Run workflow 执行编译，等待固件编译完成上传至 releases 发布即可下载
+| 档位 | 适合场景 | 主要功能（逐档增加） | 镜像 / 实装 APK |
+|---|---|---|---:|
+| `baseline` 基础版 | 日常路由、建立测速基准 | LuCI HTTPS、PPPoE、MTK 双频、HNAT、BBR、TurboACC、eQoS、iperf3 | 15.32 MiB / 182 |
+| `performance` 性能版 | 组网、DNS 管理、流量整形 | OpenClash、SmartDNS、WireGuard、WOL、UPnP、SQM/CAKE、vnStat2 | 26.01 MiB / 256 |
+| `full` 完整版 | 远程访问、广告过滤、磁盘管理 | Tailscale 和 AdGuard Home 的 LuCI 界面、DiskMan、iStore、ttyd、Watchcat、nlbwmon | 47.31 MiB / 339 |
 
-### 配置说明
-- 当前定制构建默认 LAN 管理 IP 为 `192.168.88.1`；主工作流可通过 `lan_ip` 输入覆盖，旧版工作流由 `scripts/diy.sh` 使用同一地址。
+大小和包数来自[第十轮构建](#构建记录与校验)的实际镜像。需要在 LuCI 管理 Tailscale 和 AdGuard Home 时选 **`full`**。三档均不预装 Docker 或 UU 客户端。
 
-- 需要取消集成或添加其他软件包可在 `configs/rax3000z-emmc.config` 处参考注释内容自行修改或添加配置选项
-- 默认修改dtsi文件，以适配rax3000z增强版（xr30-emmc）白色投影LED，投影led才是灵魂！
-- 默认构建 eeprom 替换为 H3C NX30 Pro 提取版本（来自 [237大佬](https://www.right.com.cn/forum/?364126) 提取）以增大无线功率，**原厂 eeprom 无线信号 2.4G: 23dBm, 5G: 22dBm；替换 nx30pro_eeprom 后 2.4G: 25dBm, 5G: 24dBm**。如需恢复使用默认 eeprom 请在 Run workflow 时取消勾选 “Use nx30pro eeprom”，或在 workflow 配置文件中将 `USE_NX30PRO_EEPROM` 中 `default: true` 的 true 改为 false，重新编译刷入使用  
-  > eMMC 设备读取 eeprom 方式与 nand 闪存设备不同，所以修改方式也不同。其他设备包括 CMCC RAX3000M nand 版本若希望使用高功率 eeprom 可直接改用 237 的 https://github.com/padavanonly/immortalwrt-mt798x 仓库源码编译，或参考 https://github.com/padavanonly/immortalwrt-mt798x/commit/32ccfa4af7cd8eb6193c0394a06f5d32ac49c1f7 进行修改
+## 默认设置
 
-- 默认使用 26 MHz 闪存频率，52 MHz 下闪存读写速率相较 26 MHz 下翻倍，可达到 40MB/s 以上，**但部分机器因闪存体质差异，使用 52 MHz 闪存频率固件可能会出现 I/O 报错 (`dmesg | grep error` 查看)，无法正常使用，甚至可能无法启动**，你可以在 [Releases](https://github.com/AngelaCooljx/Actions-rax3000m-emmc/releases) 处查找不同闪存频率固件。自行构建 52 MHz 版本需要在 Run workflow 时勾选 “Use 52MHz max-frequency”，或在 workflow 配置文件中将 `USE_52MHZ` 中 `default: false` 的 false 改为 true，重新编译刷入使用
+| 项目 | 新装配置 |
+|---|---|
+| 平台 | MT7981 · `mediatek/filogic` · AArch64 · Linux 6.12.122 · APK · fw4/nftables |
+| 存储与板级适配 | eMMC 26 MHz、8 位总线；白灯 GPIO34、红灯 GPIO35；沿用原机 `factory` 校准和 MAC 映射 |
+| 网络 | `lan1` 至 `lan3` 为 LAN，`eth1` 为 WAN。LAN 默认 `192.168.88.1/24`，与 U-Boot 地址无关 |
+| 无线 | MTK `mt_wifi` 7.6.7.3，WED/WARP；2.4 GHz 和 5 GHz 默认关闭 |
+| 转发与限速 | 开启 MTK HNAT 和 BBR；关闭通用流量卸载、FullCone、eQoS 限速和 SQM |
+| 服务（按所选档位） | 默认由 dnsmasq 处理 LAN DNS。OpenClash、UPnP 关闭；SmartDNS、AdGuard Home、ttyd、Watchcat 不自启；Tailscale 预设自启，尚未配对 |
 
-## 如何刷入
-参考 https://t.me/nanopi_r2s/637 刷入单分区版 GPT BL2 FIP, 再通过 custom U-Boot 刷写 sysupgrade.bin 固件
-> 已增加 CMCC RAX3000M eMMC 版 U-Boot，GPT BL2 FIP 刷入方式如下：
-> ```
-> dd if=mt7981-cmcc_rax3000m-emmc-gpt.bin of=/dev/mmcblk0 bs=512 seek=0 count=34 conv=fsync
-> echo 0 > /sys/block/mmcblk0boot0/force_ro
-> dd if=/dev/zero of=/dev/mmcblk0boot0 bs=512 count=8192 conv=fsync
-> dd if=mt7981-cmcc_rax3000m-emmc-bl2.bin of=/dev/mmcblk0boot0 bs=512 conv=fsync
-> dd if=/dev/zero of=/dev/mmcblk0 bs=512 seek=13312 count=8192 conv=fsync
-> dd if=mt7981-cmcc_rax3000m-emmc-fip.bin of=/dev/mmcblk0 bs=512 seek=13312 conv=fsync
-> ```
-> 对应 ImmortalWrt CMCC RAX3000M eMMC version (custom U-Boot layout)、Q-WRT、及其他 eMMC 单分区版固件。
+**首次管理**：确认设备兼容并成功启动后，先断开 WAN，用网线连接 LAN1，优先通过 `https://192.168.88.1` 设置独立管理密码。自定义过 `lan_ip` 时使用构建时的地址。设置好无线名称、加密方式和密码后再启用双频，不向 WAN 开放管理页面。
 
-~~路由器进入 uboot 需要手动设置本机 IP 192.168.1.100 网关 192.168.1.1 DNS 192.168.1.1，~~ 新版 custom U-Boot 已支持 DHCP，浏览器输入 `192.168.1.1` 进入 Web-UI 刷写固件，所有文件可在 https://firmware.download.immortalwrt.eu.org/uboot/mediatek 获取
+**游戏与远程访问**：先用有线直连测试空闲、下载满载和上传满载时的延迟。BBR 作用于路由器本机的 TCP，不直接加速游戏 UDP。若多次测得满载延迟明显上升，再关闭 HNAT、保持 eQoS 限速关闭，单独对照测试 CAKE。UU 远程还要区分直连与中继，详见[测试方法](docs/testing.md#有线游戏与-uu-远程测试表)。
 
-## 注意事项
-此分区布局默认不创建 eMMC 闪存最后一块 56G 大分区，你需要使用 `cfdisk /dev/mmcblk0` 为最后一块剩余空闲容量手动创建 /dev/mmcblk0p7 分区并通过 mkfs.ext4 格式化以挂载使用，此后更新刷入其他固件则无需再进行相同操作，固件可以自动挂载
+## 七项优化
 
-## Credits
-- [XiaoBinin/Actions-immortalwrt](https://github.com/XiaoBinin/Actions-immortalwrt)
-- [ImmortalWrt](https://github.com/immortalwrt/immortalwrt)
-- [hanwckf/immortalwrt-mt798x](https://github.com/hanwckf/immortalwrt-mt798x)
-- [lgs2007m/immortalwrt-mt798x-rax3000m-emmc](https://github.com/lgs2007m/immortalwrt-mt798x-rax3000m-emmc)
-- [GL-iNet](https://github.com/gl-inet)
-- [padavanonly](https://github.com/padavanonly)
-- [Microsoft Azure](https://azure.microsoft.com)
-- [GitHub Actions](https://github.com/features/actions)
-- [OpenWrt](https://github.com/openwrt/openwrt)
-- [tmate](https://github.com/tmate-io/tmate)
-- [mxschmitt/action-tmate](https://github.com/mxschmitt/action-tmate)
-- [csexton/debugger-action](https://github.com/csexton/debugger-action)
-- [Cowtransfer](https://cowtransfer.com)
-- [WeTransfer](https://wetransfer.com/)
-- [Mikubill/transfer](https://github.com/Mikubill/transfer)
-- [softprops/action-gh-release](https://github.com/softprops/action-gh-release)
-- [ActionsRML/delete-workflow-runs](https://github.com/ActionsRML/delete-workflow-runs)
-- [dev-drprasad/delete-older-releases](https://github.com/dev-drprasad/delete-older-releases)
-- [peter-evans/repository-dispatch](https://github.com/peter-evans/repository-dispatch)
+以下改动已在 `performance` 和 `full` 的成品文件中核对，AdGuard Home 相关功能仅在 `full` 提供。[实现细节与使用限制](docs/XR30_2512.md#七项优化的使用差异)
 
-## License
+| 优化 | 实际变化 |
+|---|---|
+| OpenClash 开机行为 | 已关闭且没有残留时跳过开机清理，避免无故重启 dnsmasq。实际停用或有残留时仍执行恢复。 |
+| DNS 上游选择 | 新装不勾选 37 组预设。普通和快速启动都检查最终 YAML，缺少必要 DNS 时拒绝启动，不自动补入固定公网地址。示例、订阅和 WAN 仍可能指定公网 DNS。 |
+| LuCI 管理服务 | OpenClash 首启不再默认修改或重载全局 uHTTPd、nginx。 |
+| AdGuard Home 入口 | LuCI 增加内网独立管理台和系统启动项链接。按实际协议和端口访问，不自动启动服务。 |
+| 流量统计 | vnStat2 新装只统计物理 WAN `eth1`，避免把 LAN、拨号口和物理口的流量重复相加。改口后需重新选择。 |
+| DNS 冲突提醒 | 根据 dnsmasq、SmartDNS 和 AdGuard Home 的配置提示端口冲突和上游回环风险，不代替实时监听检查。 |
+| SQM 防误限速 | 页面标明 `85000/10000 kbit/s` 是模板，启用时提醒核对实际带宽、出口与 HNAT，不自动修改速率。 |
 
-[MIT](https://github.com/P3TERX/Actions-OpenWrt/blob/main/LICENSE) © [**P3TERX**](https://p3terx.com)
+## 手动构建
+
+1. 在有运行权限的仓库打开 **Actions → [XR30 eMMC - OpenWrt 25.12.7 (offline review)](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/workflows/build-xr30-2512.yml) → Run workflow**，分支选 `main`。新版入口无需填写 `source_ref`。
+2. `profile` 表示构建到哪一档，默认 `baseline`。选 `full` 一次即可，工作流会按 `baseline → performance → full` 串行构建，每档使用独立的 Ubuntu 24.04 环境，前档失败则停止。
+3. `lan_ip` 默认 `192.168.88.1`，可改为私有 `/24` 网段的主机地址。`bundle_core` 默认关闭，勾选后仅高两档打包固定版本的 arm64 Mihomo，不附订阅、节点或密钥。
+4. 打开本次运行的 **Artifacts**。选择同一档位和尝试次数的两份工件，分别解压。工件保留 14 天，不自动发布到 Releases。
+
+| 工件名 | 用途 |
+|---|---|
+| `xr30-2512-<档位>-offline-review-<次数>` | 已检查的 `.bin`、成品清单 `image-inventory.json` 和 `SHA256SUMS` |
+| `xr30-2512-<档位>-evidence-<次数>` | 源码版本、构建配置、软件包清单、补丁摘要及诊断日志 |
+
+## 构建记录与校验
+
+[Actions #22 · 第十轮优化版](https://github.com/zhamaojun/XR30-emmc-Firmware/actions/runs/52574505963) 对应项目提交 [`ccbfc9e`](https://github.com/zhamaojun/XR30-emmc-Firmware/commit/ccbfc9e4f60933e97838761ccd502f2cf9596b50)，由当时的兼容入口调用新版工作流。该次三档均成功，`bundle_core=false`。后续电脑端预检和文档更新不改变这批镜像。
+
+**三档的文件名完全相同**：`openwrt-mediatek-filogic-cmcc_xr30-emmc-squashfs-sysupgrade.bin`。先核对运行号和档位，再按[三档镜像摘要](docs/XR30_2512.md#第十轮镜像)核对解压后的镜像。在对应的 `offline-review` 目录中执行：
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
+Windows PowerShell 可运行 `Get-FileHash -Algorithm SHA256 .\*.bin`。以下是 **#22 的 `xr30-2512-full-offline-review-1`** 中 `.bin` 的 SHA-256，大小 **49,613,068 字节**。不能用它校验 ZIP、其他档位或后续构建。
+
+```text
+41d7d0ef615d986b4e4f3e3e88f2cb2656f80e865e9d4b9afdad0f7ea44a9424
+```
+
+校验和只能核对文件内容。升级前还需核对实际启动链、[分区布局](docs/verified-device-layout.md)、近期只读记录和可恢复备份。预检按 TAR 内的 `kernel` 和 `root` 分别核算 p4、p5 容量，不能用整个归档大小判断。不要改写引导、分区表、原厂校准或 p6 数据区，不要整包恢复 21.02 的配置、IPK 或内核模块，也不要跨档混装 kmod。详见[电脑端预检与限制](docs/XR30_2512.md#验收清单)。
+
+## 开发与维护
+
+`main` 独立维护 XR30 的配置、补丁、构建和验收脚本。源码来自 [shiyu1314/openwrt-source 的 MTK 分支](https://github.com/shiyu1314/openwrt-source/tree/10a032bd64de5ace04cc28f8ad6300e4173352d0)，不是 OpenWrt 官方发布的成品。旧 `main` 原样保存在 [backup/immortalwrt-21.02](https://github.com/zhamaojun/XR30-emmc-Firmware/tree/backup/immortalwrt-21.02)，用于追溯旧版源码和配置，不含固件备份。
+
+- **调整构建**：[版本锁](docs/XR30_2512.md#版本锁) · [档位与软件包](scripts/xr30_2512.py) · [MTK 驱动配置](configs/xr30-2512-mtk.config) · [应用补丁](scripts/tuning_2512.py)
+- **检查构建**：[工作流](.github/workflows/build-xr30-2512.yml) · [构建脚本](scripts/build_2512.sh) · [源码预检](scripts/preflight_2512.py) · [成品检查](scripts/inspect_2512.py) · [回归测试](tests/)
+
+构建前核对驱动选项、无线和防火墙补丁；构建后解析 FIT、设备树和 SquashFS，逐项比对实际安装的 APK、内核模块依赖、LuCI 菜单和启动链接。配置中选中软件包不等于成品已经安装，安装也不代表服务已启用。
+
+## 致谢与许可
+
+感谢 [OpenWrt](https://github.com/openwrt/openwrt)、[ImmortalWrt](https://github.com/immortalwrt/immortalwrt)、shiyu1314 及各驱动、LuCI 插件维护者。项目早期工作基于 Star-Song/Actions-rax3000z-emmc、[hanwckf/immortalwrt-mt798x](https://github.com/hanwckf/immortalwrt-mt798x) 和 [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)。
+
+仓库构建脚本的许可见 [MIT License](LICENSE)。固件中的内核、驱动、软件包及其他第三方组件遵循各自的许可证。
